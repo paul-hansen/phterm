@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use smithay_client_toolkit::activation::{ActivationHandler, ActivationState, RequestData};
 use smithay_client_toolkit::compositor::{CompositorState, SurfaceData};
 use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
-use smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource;
+use smithay_client_toolkit::data_device_manager::data_source::{CopyPasteSource, DragSource};
+use smithay_client_toolkit::shm::slot::Buffer;
+use wayland_client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -95,6 +97,20 @@ pub(super) struct WaylandState {
     pub(super) ext_background_effect_can_blur: bool,
     /// None if the compositor doesn't support xdg-activation
     pub(super) activation: Option<ActivationState>,
+    /// The drag started by `start_internal_drag`, while it is in progress
+    pub(super) internal_drag: Option<InternalDrag>,
+}
+
+/// A drag of application-private data, such as a tab, between our windows
+pub(super) struct InternalDrag {
+    pub source: DragSource,
+    /// The window that started the drag
+    pub window_id: usize,
+    /// The surface showing the drag preview, and its buffer
+    pub icon: WlSurface,
+    pub _buffer: Buffer,
+    /// Set when the drag is dropped onto one of our windows
+    pub dropped: bool,
 }
 
 impl WaylandState {
@@ -146,6 +162,7 @@ impl WaylandState {
             ext_background_effect_manager,
             ext_background_effect_can_blur: false,
             activation: ActivationState::bind(globals, qh).ok(),
+            internal_drag: None,
         };
         Ok(wayland_state)
     }

@@ -207,6 +207,29 @@ pub enum WindowEvent {
     /// Called by menubar dispatching stuff on some systems
     PerformKeyAssignment(config::keyassignment::KeyAssignment),
 
+    /// During a drag started by `WindowOps::start_internal_drag` (by this
+    /// or another of our windows), the pointer entered or moved over this
+    /// window. `coords` are relative to this window.
+    InternalDragMotion {
+        coords: Point,
+    },
+
+    /// During an internal drag, the pointer left this window
+    InternalDragLeave,
+
+    /// An internal drag was dropped onto this window
+    InternalDragDrop {
+        coords: Point,
+    },
+
+    /// Delivered to the window that started an internal drag when the drag
+    /// ends. `dropped` is true if it was dropped onto one of our windows
+    /// (which will have received `InternalDragDrop`), and false if it was
+    /// dropped anywhere else or cancelled.
+    InternalDragEnded {
+        dropped: bool,
+    },
+
     AdviseModifiersLedStatus(Modifiers, KeyboardLedStatus),
 }
 
@@ -328,6 +351,21 @@ pub trait WindowOps {
     /// Returns false on platforms where there is no such system-wide
     /// preference, leaving the caller to decide what to do.
     fn titlebar_double_click(&self) -> bool {
+        false
+    }
+
+    /// Start a system drag and drop operation whose data is private to
+    /// this application, such as a tab being dragged between windows.
+    /// While the button is held, the system shows `preview` (RGBA pixels,
+    /// not premultiplied) under the pointer with its `hotspot` pixel at the
+    /// pointer, and our windows receive `InternalDragMotion`,
+    /// `InternalDragLeave` and `InternalDragDrop` events, wherever they are
+    /// on screen. This window then receives `InternalDragEnded`.
+    ///
+    /// Must be called while the left mouse button is held down.
+    /// Returns false, without starting a drag, if this system doesn't
+    /// support it.
+    fn start_internal_drag(&self, _preview: Image, _hotspot: Point) -> bool {
         false
     }
 

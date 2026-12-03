@@ -3,6 +3,7 @@
 
 use super::keycodes::*;
 use super::{from_yes_no, nsstring, nsstring_to_str, to_yes_no};
+use crate::bitmaps::{BitmapImage, Image};
 use crate::clipboard::Clipboard as ClipboardContext;
 use crate::connection::ConnectionOps;
 use crate::os::macos::menu::{MenuItem, RepresentedItem};
@@ -519,6 +520,7 @@ impl Window {
                 ime_last_event: None,
                 live_resizing: false,
                 ime_text: String::new(),
+                last_mouse_event: None,
             }));
 
             let window: id = msg_send![get_window_class(), alloc];
@@ -627,10 +629,13 @@ impl Window {
             ];
 
             // register for drag and drop operations.
+            let internal_type = nsstring(INTERNAL_DRAG_PBOARD_TYPE);
             let () = msg_send![
                 *window,
-                registerForDraggedTypes:
-                    NSArray::arrayWithObject(nil, appkit::NSFilenamesPboardType)
+                registerForDraggedTypes: NSArray::arrayWithObjects(
+                    nil,
+                    &[appkit::NSFilenamesPboardType, *internal_type]
+                )
             ];
 
             let frame = NSView::frame(*view);
@@ -861,6 +866,21 @@ impl WindowOps for Window {
             inner.maximize();
             Ok(())
         });
+    }
+
+    fn request_drag_move(&self) {
+        Connection::with_window_inner(self.id, move |inner| {
+            inner.request_drag_move();
+            Ok(())
+        });
+    }
+
+    fn start_internal_drag(&self, preview: Image, hotspot: Point) -> bool {
+        Connection::with_window_inner(self.id, move |inner| {
+            inner.start_internal_drag(preview, hotspot);
+            Ok(())
+        });
+        true
     }
 
     fn titlebar_double_click(&self) -> bool {
@@ -1374,6 +1394,117 @@ impl WindowInner {
         }
     }
 
+    /// Let AppKit move the window, as if its titlebar was being dragged.
+    /// (Our view refuses to let AppKit move the window by itself, so that
+    /// tabs in a tab bar in the titlebar area can be dragged.)
+    fn request_drag_move(&mut self) {
+        let event = match WindowView::get_this(unsafe { &**self.view })
+            .and_then(|this| this.inner.borrow().last_mouse_event.clone())
+        {
+            Some(event) => event,
+            None => return,
+        };
+        unsafe {
+            // Only a press or drag of the left button can start a move;
+            // if the button was already released, there's nothing to do
+            let event_type: NSUInteger = msg_send![*event, type];
+            const LEFT_MOUSE_DOWN: NSUInteger = 1;
+            const LEFT_MOUSE_DRAGGED: NSUInteger = 6;
+            if event_type == LEFT_MOUSE_DOWN || event_type == LEFT_MOUSE_DRAGGED {
+                let () = msg_send![*self.window, performWindowDragWithEvent: *event];
+            }
+        }
+    }
+
+    fn start_internal_drag(&mut self, preview: Image, hotspot: Point) {
+        if !unsafe { self.begin_dragging_session(&preview, hotspot) } {
+            log::error!("Unable to start a drag session");
+            if let Some(view) = WindowView::get_this(unsafe { &**self.view }) {
+                view.inner
+                    .borrow_mut()
+                    .events
+                    .dispatch(WindowEvent::InternalDragEnded { dropped: false });
+            }
+        }
+    }
+
+    unsafe fn begin_dragging_session(&mut self, preview: &Image, hotspot: Point) -> bool {
+        let view = *self.view;
+        let event = match WindowView::get_this(&*view)
+            .and_then(|this| this.inner.borrow().last_mouse_event.clone())
+        {
+            Some(event) => event,
+            None => return false,
+        };
+
+        let scale: CGFloat = msg_send![*self.window, backingScaleFactor];
+        let scale = if scale > 0. { scale } else { 1. };
+        let (width, height) = preview.image_dimensions();
+
+        // An NSImage holding the preview's (not premultiplied) RGBA pixels
+        let color_space = nsstring("NSDeviceRGBColorSpace");
+        let rep: id = msg_send![class!(NSBitmapImageRep), alloc];
+        let rep: id = msg_send![rep,
+            initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>()
+            pixelsWide: width as NSInteger
+            pixelsHigh: height as NSInteger
+            bitsPerSample: 8 as NSInteger
+            samplesPerPixel: 4 as NSInteger
+            hasAlpha: YES
+            isPlanar: NO
+            colorSpaceName: *color_space
+            // NSBitmapFormatAlphaNonpremultiplied
+            bitmapFormat: 2 as NSUInteger
+            bytesPerRow: (width * 4) as NSInteger
+            bitsPerPixel: 32 as NSInteger
+        ];
+        if rep.is_null() {
+            return false;
+        }
+        let rep = StrongPtr::new(rep);
+        let data: *mut u8 = msg_send![*rep, bitmapData];
+        if data.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(preview.pixel_data(), data, width * height * 4);
+
+        let size = NSSize::new(width as f64 / scale, height as f64 / scale);
+        let image: id = msg_send![class!(NSImage), alloc];
+        let image = StrongPtr::new(msg_send![image, initWithSize: size]);
+        let () = msg_send![*image, addRepresentation: *rep];
+
+        let item: id = msg_send![class!(NSPasteboardItem), alloc];
+        let item = StrongPtr::new(msg_send![item, init]);
+        let value = nsstring("tab");
+        let pboard_type = nsstring(INTERNAL_DRAG_PBOARD_TYPE);
+        let _: BOOL = msg_send![*item, setString: *value forType: *pboard_type];
+
+        let dragging_item: id = msg_send![class!(NSDraggingItem), alloc];
+        let dragging_item =
+            StrongPtr::new(msg_send![dragging_item, initWithPasteboardWriter: *item]);
+
+        // Position the preview so that the hotspot is under the pointer.
+        // The view is flipped, so the frame's origin is its top left.
+        let location = NSView::convertPoint_fromView_(view, NSEvent::locationInWindow(*event), nil);
+        let frame = NSRect::new(
+            NSPoint::new(
+                location.x - hotspot.x as f64 / scale,
+                location.y - hotspot.y as f64 / scale,
+            ),
+            size,
+        );
+        let () = msg_send![*dragging_item, setDraggingFrame: frame contents: *image];
+
+        let items = NSArray::arrayWithObject(nil, *dragging_item);
+        let session: id =
+            msg_send![view, beginDraggingSessionWithItems: items event: *event source: view];
+        if session.is_null() {
+            return false;
+        }
+        let () = msg_send![session, setAnimatesToStartingPositionOnCancelOrFail: NO];
+        true
+    }
+
     /// Do what a double click on a native titlebar does, as chosen by
     /// "Double-click a window's title bar to" in System Settings
     fn titlebar_double_click(&mut self) {
@@ -1693,7 +1824,20 @@ struct Inner {
     live_resizing: bool,
 
     ime_text: String,
+
+    /// The most recent mouse event, needed to start a drag session
+    last_mouse_event: Option<StrongPtr>,
 }
+
+/// Pasteboard type for drags started by `start_internal_drag`. Its data is
+/// never read: only our own windows accept this type, and they share the
+/// drag state in-process.
+const INTERNAL_DRAG_PBOARD_TYPE: &str = "org.wezfurlong.wezterm.internal-drag";
+
+/// NSDragOperationNone, NSDragOperationCopy and NSDragOperationMove
+const DRAG_OPERATION_NONE: NSUInteger = 0;
+const DRAG_OPERATION_COPY: NSUInteger = 1;
+const DRAG_OPERATION_MOVE: NSUInteger = 16;
 
 #[repr(C)]
 pub struct __InputSource {
@@ -2468,6 +2612,7 @@ impl WindowView {
 
         if let Some(myself) = Self::get_this(this) {
             let mut inner = myself.inner.borrow_mut();
+            inner.last_mouse_event = Some(unsafe { StrongPtr::retain(nsevent) });
             inner.events.dispatch(WindowEvent::MouseEvent(event));
         }
     }
@@ -3215,19 +3360,59 @@ impl WindowView {
         }
     }
 
-    extern "C" fn dragging_entered(this: &mut Object, _: Sel, sender: id) -> BOOL {
+    /// True if `sender` (an NSDraggingInfo) is one of our internal drags
+    fn is_internal_drag(sender: id) -> bool {
+        unsafe {
+            let pb: id = msg_send![sender, draggingPasteboard];
+            if pb.is_null() {
+                return false;
+            }
+            let pboard_type = nsstring(INTERNAL_DRAG_PBOARD_TYPE);
+            let types = NSArray::arrayWithObject(nil, *pboard_type);
+            let available: id = msg_send![pb, availableTypeFromArray: types];
+            !available.is_null()
+        }
+    }
+
+    /// The location of a drag, in backing pixels relative to the view
+    fn drag_location(this: &Object, sender: id) -> Point {
+        let view = this as *const Object as id;
+        unsafe {
+            let location: NSPoint = msg_send![sender, draggingLocation];
+            let point = NSView::convertPoint_fromView_(view, location, nil);
+            let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(point.x, point.y));
+            let backing_rect = NSView::convertRectToBacking(view, rect);
+            Point::new(
+                f64::copysign(backing_rect.size.width, point.x) as isize,
+                f64::copysign(backing_rect.size.height, point.y) as isize,
+            )
+        }
+    }
+
+    fn dispatch_internal_drag(this: &mut Object, event: WindowEvent) {
+        if let Some(this) = Self::get_this(this) {
+            this.inner.borrow_mut().events.dispatch(event);
+        }
+    }
+
+    extern "C" fn dragging_entered(this: &mut Object, _: Sel, sender: id) -> NSUInteger {
+        if Self::is_internal_drag(sender) {
+            let coords = Self::drag_location(this, sender);
+            Self::dispatch_internal_drag(this, WindowEvent::InternalDragMotion { coords });
+            return DRAG_OPERATION_MOVE;
+        }
         if let Some(this) = Self::get_this(this) {
             let mut inner = this.inner.borrow_mut();
 
             let pb: id = unsafe { msg_send![sender, draggingPasteboard] };
             if pb.is_null() {
-                return NO;
+                return DRAG_OPERATION_NONE;
             }
 
             let filenames =
                 unsafe { NSPasteboard::propertyListForType(pb, appkit::NSFilenamesPboardType) };
             if filenames.is_null() {
-                return NO;
+                return DRAG_OPERATION_NONE;
             }
 
             let paths = unsafe { filenames.iter() }
@@ -3238,10 +3423,75 @@ impl WindowView {
                 .collect::<Vec<_>>();
             inner.events.dispatch(WindowEvent::DraggedFile(paths));
         }
-        YES
+        DRAG_OPERATION_COPY
+    }
+
+    extern "C" fn dragging_updated(this: &mut Object, _: Sel, sender: id) -> NSUInteger {
+        if Self::is_internal_drag(sender) {
+            let coords = Self::drag_location(this, sender);
+            Self::dispatch_internal_drag(this, WindowEvent::InternalDragMotion { coords });
+            return DRAG_OPERATION_MOVE;
+        }
+        unsafe {
+            let pb: id = msg_send![sender, draggingPasteboard];
+            if pb.is_null() {
+                return DRAG_OPERATION_NONE;
+            }
+            let filenames = NSPasteboard::propertyListForType(pb, appkit::NSFilenamesPboardType);
+            if filenames.is_null() {
+                DRAG_OPERATION_NONE
+            } else {
+                DRAG_OPERATION_COPY
+            }
+        }
+    }
+
+    extern "C" fn dragging_exited(this: &mut Object, _: Sel, sender: id) {
+        if !sender.is_null() && Self::is_internal_drag(sender) {
+            Self::dispatch_internal_drag(this, WindowEvent::InternalDragLeave);
+        }
+    }
+
+    /// NSDraggingSource: we only ever move tabs
+    extern "C" fn dragging_source_operation_mask(
+        _this: &Object,
+        _: Sel,
+        _session: id,
+        _context: NSInteger,
+    ) -> NSUInteger {
+        DRAG_OPERATION_MOVE
+    }
+
+    /// NSDraggingSource: the drag that we started has ended
+    extern "C" fn dragging_session_ended(
+        this: &mut Object,
+        _: Sel,
+        _session: id,
+        _point: NSPoint,
+        operation: NSUInteger,
+    ) {
+        Self::dispatch_internal_drag(
+            this,
+            WindowEvent::InternalDragEnded {
+                dropped: operation != DRAG_OPERATION_NONE,
+            },
+        );
+    }
+
+    /// Don't let AppKit treat a drag that starts in our view (such as
+    /// dragging a tab in a tab bar placed in the titlebar area) as a
+    /// request to move the window: we move the window ourselves when the
+    /// empty part of the tab bar is dragged.
+    extern "C" fn mouse_down_can_move_window(_this: &Object, _: Sel) -> BOOL {
+        NO
     }
 
     extern "C" fn perform_drag_operation(this: &mut Object, _: Sel, sender: id) -> BOOL {
+        if Self::is_internal_drag(sender) {
+            let coords = Self::drag_location(this, sender);
+            Self::dispatch_internal_drag(this, WindowEvent::InternalDragDrop { coords });
+            return YES;
+        }
         if let Some(this) = Self::get_this(this) {
             let mut inner = this.inner.borrow_mut();
 
@@ -3310,6 +3560,9 @@ impl WindowView {
         );
 
         cls.add_protocol(Protocol::get("CALayerDelegate").expect("CALayerDelegate not defined"));
+        if let Some(protocol) = Protocol::get("NSDraggingSource") {
+            cls.add_protocol(protocol);
+        }
 
         unsafe {
             cls.add_method(
@@ -3552,7 +3805,29 @@ impl WindowView {
             );
             cls.add_method(
                 sel!(draggingEntered:),
-                Self::dragging_entered as extern "C" fn(&mut Object, Sel, id) -> BOOL,
+                Self::dragging_entered as extern "C" fn(&mut Object, Sel, id) -> NSUInteger,
+            );
+            cls.add_method(
+                sel!(draggingUpdated:),
+                Self::dragging_updated as extern "C" fn(&mut Object, Sel, id) -> NSUInteger,
+            );
+            cls.add_method(
+                sel!(draggingExited:),
+                Self::dragging_exited as extern "C" fn(&mut Object, Sel, id),
+            );
+            cls.add_method(
+                sel!(draggingSession:sourceOperationMaskForDraggingContext:),
+                Self::dragging_source_operation_mask
+                    as extern "C" fn(&Object, Sel, id, NSInteger) -> NSUInteger,
+            );
+            cls.add_method(
+                sel!(draggingSession:endedAtPoint:operation:),
+                Self::dragging_session_ended
+                    as extern "C" fn(&mut Object, Sel, id, NSPoint, NSUInteger),
+            );
+            cls.add_method(
+                sel!(mouseDownCanMoveWindow),
+                Self::mouse_down_can_move_window as extern "C" fn(&Object, Sel) -> BOOL,
             );
             cls.add_method(
                 sel!(performDragOperation:),

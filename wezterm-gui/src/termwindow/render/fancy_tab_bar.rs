@@ -9,7 +9,7 @@ use crate::utilsprites::RenderMetrics;
 use config::{Dimension, DimensionContext, TabBarColors};
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
-use wezterm_term::color::{ColorAttribute, ColorPalette};
+use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
 const X_BUTTON: &[Poly] = &[
@@ -51,6 +51,65 @@ const RIGHT_CHEVRON: &[Poly] = &[Poly {
     style: PolyStyle::Outline,
 }];
 
+/// A square, less the quarter of a circle centered on one of its corners.
+/// These draw the concave curves that join the active tab to the pane, and
+/// the parts of the tab bar outside of the active tab's rounded corners.
+const SQUARE_MINUS_TOP_LEFT_DISC: &[Poly] = &[Poly {
+    path: &[
+        PolyCommand::MoveTo(BlockCoord::One, BlockCoord::Zero),
+        PolyCommand::LineTo(BlockCoord::One, BlockCoord::One),
+        PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::One),
+        PolyCommand::QuadTo {
+            control: (BlockCoord::One, BlockCoord::One),
+            to: (BlockCoord::One, BlockCoord::Zero),
+        },
+    ],
+    intensity: BlockAlpha::Full,
+    style: PolyStyle::Fill,
+}];
+
+const SQUARE_MINUS_TOP_RIGHT_DISC: &[Poly] = &[Poly {
+    path: &[
+        PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Zero),
+        PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::One),
+        PolyCommand::LineTo(BlockCoord::One, BlockCoord::One),
+        PolyCommand::QuadTo {
+            control: (BlockCoord::Zero, BlockCoord::One),
+            to: (BlockCoord::Zero, BlockCoord::Zero),
+        },
+    ],
+    intensity: BlockAlpha::Full,
+    style: PolyStyle::Fill,
+}];
+
+const SQUARE_MINUS_BOTTOM_LEFT_DISC: &[Poly] = &[Poly {
+    path: &[
+        PolyCommand::MoveTo(BlockCoord::One, BlockCoord::One),
+        PolyCommand::LineTo(BlockCoord::One, BlockCoord::Zero),
+        PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::Zero),
+        PolyCommand::QuadTo {
+            control: (BlockCoord::One, BlockCoord::Zero),
+            to: (BlockCoord::One, BlockCoord::One),
+        },
+    ],
+    intensity: BlockAlpha::Full,
+    style: PolyStyle::Fill,
+}];
+
+const SQUARE_MINUS_BOTTOM_RIGHT_DISC: &[Poly] = &[Poly {
+    path: &[
+        PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::One),
+        PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::Zero),
+        PolyCommand::LineTo(BlockCoord::One, BlockCoord::Zero),
+        PolyCommand::QuadTo {
+            control: (BlockCoord::Zero, BlockCoord::Zero),
+            to: (BlockCoord::Zero, BlockCoord::One),
+        },
+    ],
+    intensity: BlockAlpha::Full,
+    style: PolyStyle::Fill,
+}];
+
 const PLUS_BUTTON: &[Poly] = &[
     Poly {
         path: &[
@@ -80,37 +139,59 @@ impl crate::TermWindow {
         let font = self.fonts.title_font()?;
         let metrics = RenderMetrics::with_font_metrics(&font.metrics());
         let items = self.tab_bar.items();
-        let colors = self
-            .config
-            .colors
-            .as_ref()
-            .and_then(|c| c.tab_bar.as_ref())
-            .cloned()
-            .unwrap_or_else(TabBarColors::default);
+        let FancyTabBarColors {
+            tabs: colors,
+            bar_bg: bar_bg_srgb,
+            bar_fg,
+        } = self.fancy_tab_bar_colors(palette);
 
         let mut left_status = vec![];
         let mut right_eles = vec![];
         let bar_colors = ElementColors {
             border: BorderColor::default(),
-            bg: if self.focused.is_some() {
-                self.config.window_frame.active_titlebar_bg
-            } else {
-                self.config.window_frame.inactive_titlebar_bg
+            bg: bar_bg_srgb.to_linear().into(),
+            text: bar_fg.to_linear().into(),
+        };
+        let container_colors = if self.config.connect_active_tab_to_pane {
+            // The tab bar background is painted separately, around the
+            // active tab; see paint_tab_bar_around_active_tab
+            ElementColors {
+                bg: InheritableColor::Color(window::color::LinearRgba::TRANSPARENT),
+                ..bar_colors.clone()
             }
-            .to_linear()
-            .into(),
-            text: if self.focused.is_some() {
-                self.config.window_frame.active_titlebar_fg
-            } else {
-                self.config.window_frame.inactive_titlebar_fg
-            }
-            .to_linear()
-            .into(),
+        } else {
+            bar_colors.clone()
         };
         let tab_vertical_alignment = if self.config.tab_bar_at_bottom {
             VerticalAlign::Top
         } else {
             VerticalAlign::Bottom
+        };
+
+        // With connect_active_tab_to_pane, the active tab takes on the color
+        // of the terminal background and flows into the pane below it
+        let connected = self.config.connect_active_tab_to_pane;
+        //
+        // The tab bar's own background is left out from behind the active
+        // tab, which is instead filled the same way as the terminal's
+        // background: in its color, at the same opacity, so that it matches
+        // even when the window is translucent. When the window has a
+        // background image, that is drawn under the whole window, so the
+        // active tab is left clear for it to show through.
+        let pane_bg = if self.window_background.is_empty() {
+            palette
+                .background
+                .to_linear()
+                .mul_alpha(self.config.window_background_opacity)
+        } else {
+            window::color::LinearRgba::TRANSPARENT
+        };
+        let bar_bg = bar_bg_srgb.to_linear();
+        let corner_size = Dimension::Cells(0.5);
+        let rounded = |poly: &'static [Poly]| SizedPoly {
+            width: corner_size,
+            height: corner_size,
+            poly,
         };
 
         let item_to_elem = |item: &TabEntry| -> Element {
@@ -194,6 +275,92 @@ impl crate::TermWindow {
                     bg: new_tab_hover.bg_color.to_linear().into(),
                     text: new_tab_hover.fg_color.to_linear().into(),
                 })),
+                TabBarItem::Tab { active: true, .. } if connected => element
+                    .vertical_align(tab_vertical_alignment)
+                    .item_type(UIItemType::TabBar(item.item.clone()))
+                    .margin(if is_bottom {
+                        BoxDimension {
+                            left: Dimension::Cells(0.),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(0.),
+                            bottom: Dimension::Cells(0.2),
+                        }
+                    } else {
+                        BoxDimension {
+                            left: Dimension::Cells(0.),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(0.2),
+                            bottom: Dimension::Cells(0.),
+                        }
+                    })
+                    .padding(BoxDimension {
+                        left: Dimension::Cells(0.5),
+                        right: Dimension::Cells(0.5),
+                        top: Dimension::Cells(0.25),
+                        bottom: Dimension::Cells(0.25),
+                    })
+                    // Square: paint_tab_bar_around_active_tab rounds its
+                    // corners off by drawing the tab bar over them
+                    .border(BoxDimension::new(Dimension::Pixels(1.)))
+                    .colors(ElementColors {
+                        border: BorderColor::new(pane_bg),
+                        bg: pane_bg.into(),
+                        text: fg_color
+                            .unwrap_or_else(|| active_tab.fg_color.into())
+                            .to_linear()
+                            .into(),
+                    }),
+                TabBarItem::Tab { .. } if connected => element
+                    .vertical_align(tab_vertical_alignment)
+                    .item_type(UIItemType::TabBar(item.item.clone()))
+                    // Inactive tabs float above the bottom of the tab bar
+                    // and only get a background, as a pill, under the mouse
+                    .margin(BoxDimension {
+                        left: Dimension::Cells(0.),
+                        right: Dimension::Cells(0.),
+                        top: Dimension::Cells(0.2),
+                        bottom: Dimension::Cells(0.2),
+                    })
+                    .padding(BoxDimension {
+                        left: Dimension::Cells(0.5),
+                        right: Dimension::Cells(0.5),
+                        top: Dimension::Cells(0.15),
+                        bottom: Dimension::Cells(0.15),
+                    })
+                    .border(BoxDimension::new(Dimension::Pixels(1.)))
+                    .border_corners(Some(Corners {
+                        top_left: rounded(TOP_LEFT_ROUNDED_CORNER),
+                        top_right: rounded(TOP_RIGHT_ROUNDED_CORNER),
+                        bottom_left: rounded(BOTTOM_LEFT_ROUNDED_CORNER),
+                        bottom_right: rounded(BOTTOM_RIGHT_ROUNDED_CORNER),
+                    }))
+                    .colors({
+                        let inactive_tab = colors.inactive_tab();
+                        let clear = window::color::LinearRgba::TRANSPARENT;
+                        ElementColors {
+                            // The tab bar is already painted behind it
+                            border: BorderColor::new(clear),
+                            bg: clear.into(),
+                            text: fg_color
+                                .unwrap_or_else(|| inactive_tab.fg_color.into())
+                                .to_linear()
+                                .into(),
+                        }
+                    })
+                    .hover_colors({
+                        let hover = colors.inactive_tab_hover();
+                        let bg = bg_color
+                            .unwrap_or_else(|| hover.bg_color.into())
+                            .to_linear();
+                        Some(ElementColors {
+                            border: BorderColor::new(bg),
+                            bg: bg.into(),
+                            text: fg_color
+                                .unwrap_or_else(|| hover.fg_color.into())
+                                .to_linear()
+                                .into(),
+                        })
+                    }),
                 TabBarItem::Tab { active, .. } if active => element
                     .vertical_align(tab_vertical_alignment)
                     .item_type(UIItemType::TabBar(item.item.clone()))
@@ -483,7 +650,7 @@ impl crate::TermWindow {
         } else {
             Some(
                 Element::new(&font, ElementContent::Children(left_status))
-                    .colors(bar_colors.clone()),
+                    .colors(container_colors.clone()),
             )
         };
 
@@ -582,6 +749,7 @@ impl crate::TermWindow {
         let roomy = tab_width - tab_chrome - close_width >= 8. * cell_width;
 
         let mut left_eles = left_buttons;
+        let drop_index = self.tab_strip.drop_index;
         if overflowing {
             left_eles.push(scroll_arrow_element(
                 &font,
@@ -596,6 +764,9 @@ impl crate::TermWindow {
                 TabBarItem::Tab { tab_idx, active } => (tab_idx, active),
                 _ => unreachable!(),
             };
+            if drop_index == Some(tab_idx) {
+                left_eles.push(drop_marker_element(&font, &colors, tab_vertical_alignment));
+            }
             let mut elem = item_to_elem(item);
             let kids = match elem.content {
                 ElementContent::Children(kids) => kids,
@@ -606,9 +777,16 @@ impl crate::TermWindow {
                     show_close && (active || roomy || self.tab_strip.hovered_tab == Some(tab_idx));
                 let title_width =
                     (tab_width - tab_chrome - if with_close { close_width } else { 0. }).max(0.);
+                // Transparent rather than inheriting the tab's background:
+                // painting a translucent tab color twice would darken it
                 let mut content = vec![Element::new(&font, ElementContent::Children(kids))
                     .min_width(Some(Dimension::Pixels(title_width)))
-                    .max_width(Some(Dimension::Pixels(title_width)))];
+                    .max_width(Some(Dimension::Pixels(title_width)))
+                    .colors(ElementColors {
+                        border: BorderColor::default(),
+                        bg: InheritableColor::Color(window::color::LinearRgba::TRANSPARENT),
+                        text: InheritableColor::Inherited,
+                    })];
                 if with_close {
                     content.push(make_x_button(
                         &font, &metrics, &colors, tab_idx, active, false,
@@ -626,6 +804,10 @@ impl crate::TermWindow {
                 elem.content = ElementContent::Children(kids);
             }
             left_eles.push(elem);
+        }
+        // A drop after the last visible tab
+        if matches!(drop_index, Some(idx) if idx >= first_visible + num_visible) {
+            left_eles.push(drop_marker_element(&font, &colors, tab_vertical_alignment));
         }
         if overflowing {
             left_eles.push(scroll_arrow_element(
@@ -647,7 +829,7 @@ impl crate::TermWindow {
         children.push(
             Element::new(&font, ElementContent::Children(left_eles))
                 .vertical_align(tab_vertical_alignment)
-                .colors(bar_colors.clone())
+                .colors(container_colors.clone())
                 .padding(BoxDimension {
                     left: left_padding,
                     right: Dimension::Cells(0.),
@@ -658,7 +840,7 @@ impl crate::TermWindow {
         );
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
-                .colors(bar_colors.clone())
+                .colors(container_colors.clone())
                 .float(Float::Right),
         );
 
@@ -670,12 +852,25 @@ impl crate::TermWindow {
             .min_width(Some(Dimension::Pixels(self.dimensions.pixel_width as f32)))
             .min_height(Some(Dimension::Pixels(tab_bar_height)))
             .vertical_align(tab_vertical_alignment)
-            .colors(bar_colors);
+            .colors(container_colors);
 
         let mut computed = self.compute_element(&layout_context, &tabs)?;
 
         if let Some((dragged_idx, left)) = self.dragged_tab_position() {
             apply_tab_drag(&mut computed, dragged_idx, left);
+        }
+
+        if connected {
+            let radius = corner_size.evaluate_as_pixels(layout_context.width);
+            self.paint_tab_bar_around_active_tab(
+                &mut computed,
+                &layout_context,
+                &font,
+                radius,
+                bar_bg,
+                pane_bg,
+                tab_highlight(palette, bar_bg_srgb),
+            )?;
         }
 
         computed.translate(euclid::vec2(
@@ -733,6 +928,17 @@ fn make_x_button(
         Float::None
     })
     .item_type(UIItemType::CloseTab(tab_idx))
+    .colors(ElementColors {
+        border: BorderColor::default(),
+        // When floating over the title it needs the tab's background to
+        // hide the title beneath it; otherwise it has a transparent one
+        bg: if float_right {
+            InheritableColor::Inherited
+        } else {
+            InheritableColor::Color(window::color::LinearRgba::TRANSPARENT)
+        },
+        text: InheritableColor::Inherited,
+    })
     .hover_colors({
         let inactive_tab_hover = colors.inactive_tab_hover();
         let active_tab = colors.active_tab();
@@ -884,4 +1090,462 @@ fn apply_tab_drag(computed: &mut ComputedElement, dragged_idx: usize, left: f32)
             tab.hover_colors = None;
         }
     });
+}
+
+/// Marks where a tab being dragged over the tab bar would be dropped
+fn drop_marker_element(
+    font: &Rc<LoadedFont>,
+    colors: &TabBarColors,
+    vertical_align: VerticalAlign,
+) -> Element {
+    let marker = colors.active_tab().fg_color.to_linear();
+    Element::new(font, ElementContent::Text(String::new()))
+        .vertical_align(vertical_align)
+        .min_width(Some(Dimension::Pixels(3.)))
+        .min_height(Some(Dimension::Cells(1.25)))
+        .margin(BoxDimension {
+            left: Dimension::Pixels(1.),
+            right: Dimension::Pixels(1.),
+            top: Dimension::Cells(0.2),
+            bottom: Dimension::Cells(0.2),
+        })
+        .colors(ElementColors {
+            border: BorderColor::default(),
+            bg: marker.into(),
+            text: marker.into(),
+        })
+}
+
+impl crate::TermWindow {
+    /// With connect_active_tab_to_pane, paint the tab bar's background
+    /// everywhere except for the active tab and the curves at its base,
+    /// and fill those with `pane_bg`, so that the active tab looks like part
+    /// of the pane. The tab bar's background is never painted under the
+    /// pane colored areas: with a translucent window, painting the pane's
+    /// color over the tab bar's would make the active tab darker than the
+    /// pane.
+    ///
+    /// The rounded corners are made by painting curved pieces of the
+    /// (normally opaque) tab bar background over square pane colored areas,
+    /// so that there's only one antialiased edge along each curve, and no
+    /// seam where two would meet.
+    fn paint_tab_bar_around_active_tab(
+        &self,
+        computed: &mut ComputedElement,
+        layout_context: &LayoutContext,
+        font: &Rc<LoadedFont>,
+        radius: f32,
+        bar_bg: window::color::LinearRgba,
+        pane_bg: window::color::LinearRgba,
+        highlight: window::color::LinearRgba,
+    ) -> anyhow::Result<()> {
+        let bar = computed.bounds;
+        let zindex = computed.zindex;
+        let mut below = vec![];
+
+        let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color| {
+            let (x0, x1) = (x0.max(bar.min_x()), x1.min(bar.max_x()));
+            let (y0, y1) = (y0.max(bar.min_y()), y1.min(bar.max_y()));
+            if x1 > x0 && y1 > y0 {
+                below.push(filled_rect(
+                    euclid::rect(x0, y0, x1 - x0, y1 - y0),
+                    color,
+                    zindex,
+                ));
+            }
+        };
+
+        let active = find_active_tab(computed).map(|tab| (tab.border_rect, tab.zindex));
+        // Curved pieces: position, shape, color, and whether they go on top
+        // of the others
+        let mut curves: Vec<(f32, f32, &'static [Poly], window::color::LinearRgba, bool)> = vec![];
+        let mut above = vec![];
+        let mut mask_zindex = zindex;
+        match active {
+            None => rect(bar.min_x(), bar.min_y(), bar.max_x(), bar.max_y(), bar_bg),
+            Some((tab, tab_zindex)) => {
+                // Above the tab, so that its corners get rounded off
+                mask_zindex = tab_zindex.saturating_add(1);
+                let r = radius;
+                let (x0, x1) = (tab.min_x(), tab.max_x());
+                // Either side of the tab and its curves
+                rect(bar.min_x(), bar.min_y(), x0 - r, bar.max_y(), bar_bg);
+                rect(x1 + r, bar.min_y(), bar.max_x(), bar.max_y(), bar_bg);
+
+                // A faint highlight along the tab's outer edge, fading out
+                // down its sides, as if light is catching its rim
+                let mut edge = |x: f32, y: f32, w: f32, h: f32, alpha: f32| {
+                    if w > 0. && h > 0. {
+                        let mut piece = filled_rect(
+                            euclid::rect(x, y, w, h),
+                            highlight.mul_alpha(alpha),
+                            mask_zindex.saturating_add(1),
+                        );
+                        piece.zindex = mask_zindex.saturating_add(1);
+                        above.push(piece);
+                    }
+                };
+                const FADE_STEPS: usize = 8;
+
+                if self.config.tab_bar_at_bottom {
+                    // The tab hangs from the top of the tab bar, joining
+                    // the pane above it
+                    let (y0, y1) = (bar.min_y(), tab.max_y());
+                    rect(x0 - r, y1, x1 + r, bar.max_y(), bar_bg);
+                    rect(x0 - r, y0 + r, x0, y1, bar_bg);
+                    rect(x1, y0 + r, x1 + r, y1, bar_bg);
+                    // Extend the tab to the edge of the tab bar
+                    rect(x0, y0, x1, tab.min_y(), pane_bg);
+                    // Under the curves
+                    rect(x0 - r, y0, x0, y0 + r, pane_bg);
+                    rect(x1, y0, x1 + r, y0 + r, pane_bg);
+                    curves.extend([
+                        (x0 - r, y0, TOP_RIGHT_ROUNDED_CORNER, bar_bg, false),
+                        (x1, y0, TOP_LEFT_ROUNDED_CORNER, bar_bg, false),
+                        (x0, y1 - r, SQUARE_MINUS_TOP_RIGHT_DISC, bar_bg, false),
+                        (x1 - r, y1 - r, SQUARE_MINUS_TOP_LEFT_DISC, bar_bg, false),
+                        (
+                            x0,
+                            y1 - r,
+                            rim_ring(RimCorner::BottomLeft, r),
+                            highlight,
+                            true,
+                        ),
+                        (
+                            x1 - r,
+                            y1 - r,
+                            rim_ring(RimCorner::BottomRight, r),
+                            highlight,
+                            true,
+                        ),
+                    ]);
+                    edge(x0 + r, y1 - 1., x1 - x0 - 2. * r, 1., 1.);
+                    let fade = (y1 - y0 - r) * 0.6 / FADE_STEPS as f32;
+                    for step in 0..FADE_STEPS {
+                        let alpha = 1. - (step as f32 + 0.5) / FADE_STEPS as f32;
+                        let y = y1 - r - fade * (step + 1) as f32;
+                        edge(x0, y, 1., fade, alpha);
+                        edge(x1 - 1., y, 1., fade, alpha);
+                    }
+                } else {
+                    let (y0, y1) = (tab.min_y(), bar.max_y());
+                    rect(x0 - r, bar.min_y(), x1 + r, y0, bar_bg);
+                    rect(x0 - r, y0, x0, y1 - r, bar_bg);
+                    rect(x1, y0, x1 + r, y1 - r, bar_bg);
+                    rect(x0, tab.max_y(), x1, y1, pane_bg);
+                    rect(x0 - r, y1 - r, x0, y1, pane_bg);
+                    rect(x1, y1 - r, x1 + r, y1, pane_bg);
+                    curves.extend([
+                        (x0 - r, y1 - r, BOTTOM_RIGHT_ROUNDED_CORNER, bar_bg, false),
+                        (x1, y1 - r, BOTTOM_LEFT_ROUNDED_CORNER, bar_bg, false),
+                        (x0, y0, SQUARE_MINUS_BOTTOM_RIGHT_DISC, bar_bg, false),
+                        (x1 - r, y0, SQUARE_MINUS_BOTTOM_LEFT_DISC, bar_bg, false),
+                        (x0, y0, rim_ring(RimCorner::TopLeft, r), highlight, true),
+                        (
+                            x1 - r,
+                            y0,
+                            rim_ring(RimCorner::TopRight, r),
+                            highlight,
+                            true,
+                        ),
+                    ]);
+                    edge(x0 + r, y0, x1 - x0 - 2. * r, 1., 1.);
+                    let fade = (y1 - y0 - r) * 0.6 / FADE_STEPS as f32;
+                    for step in 0..FADE_STEPS {
+                        let alpha = 1. - (step as f32 + 0.5) / FADE_STEPS as f32;
+                        let y = y0 + r + fade * step as f32;
+                        edge(x0, y, 1., fade, alpha);
+                        edge(x1 - 1., y, 1., fade, alpha);
+                    }
+                }
+            }
+        }
+
+        for (x, y, poly, color, on_top) in curves {
+            let element = Element::new(
+                font,
+                ElementContent::Poly {
+                    line_width: 1,
+                    poly: SizedPoly {
+                        poly,
+                        width: Dimension::Pixels(radius),
+                        height: Dimension::Pixels(radius),
+                    },
+                },
+            )
+            .colors(ElementColors {
+                border: BorderColor::default(),
+                bg: InheritableColor::Color(window::color::LinearRgba::TRANSPARENT),
+                text: color.into(),
+            });
+            let mut piece = self.compute_element(layout_context, &element)?;
+            piece.translate(euclid::vec2(
+                x - piece.bounds.min_x(),
+                y - piece.bounds.min_y(),
+            ));
+            piece.zindex = if on_top {
+                mask_zindex.saturating_add(1)
+            } else {
+                mask_zindex
+            };
+            above.push(piece);
+        }
+        // Keep the highlight above the curves that round the tab off
+        above.sort_by_key(|piece| piece.zindex);
+
+        if let ComputedElementContent::Children(kids) = &mut computed.content {
+            // The background goes ahead of everything else, so that the
+            // tabs draw over it, and the curves after it
+            kids.splice(0..0, below);
+            kids.extend(above);
+        }
+        Ok(())
+    }
+}
+
+fn find_active_tab(element: &ComputedElement) -> Option<&ComputedElement> {
+    if matches!(
+        element.item_type,
+        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. }))
+    ) {
+        return Some(element);
+    }
+    match &element.content {
+        ComputedElementContent::Children(kids) => kids.iter().find_map(find_active_tab),
+        _ => None,
+    }
+}
+
+/// A plain rectangle filled with `color`
+fn filled_rect(
+    rect: window::RectF,
+    color: window::color::LinearRgba,
+    zindex: i8,
+) -> ComputedElement {
+    ComputedElement {
+        item_type: None,
+        zindex,
+        bounds: rect,
+        border_rect: rect,
+        border: PixelDimension::default(),
+        border_corners: None,
+        colors: ElementColors {
+            border: BorderColor::default(),
+            bg: color.into(),
+            text: color.into(),
+        },
+        hover_colors: None,
+        padding: rect,
+        content_rect: rect,
+        baseline: 0.,
+        content: ComputedElementContent::Children(vec![]),
+    }
+}
+
+/// The colors used by the fancy tab bar
+pub struct FancyTabBarColors {
+    pub tabs: TabBarColors,
+    /// The background and text color of the tab bar itself
+    pub bar_bg: SrgbaTuple,
+    pub bar_fg: SrgbaTuple,
+}
+
+/// Mix `a` with `amount` of `b`
+fn mix(a: SrgbaTuple, b: SrgbaTuple, amount: f32) -> SrgbaTuple {
+    SrgbaTuple(
+        a.0 + (b.0 - a.0) * amount,
+        a.1 + (b.1 - a.1) * amount,
+        a.2 + (b.2 - a.2) * amount,
+        1.0,
+    )
+}
+
+fn is_dark(color: SrgbaTuple) -> bool {
+    0.2126 * color.0 + 0.7152 * color.1 + 0.0722 * color.2 < 0.5
+}
+
+impl crate::TermWindow {
+    /// The fancy tab bar's colors. With connect_active_tab_to_pane, any
+    /// that haven't been configured, in `colors.tab_bar` or as the
+    /// `window_frame` titlebar colors, are derived from the terminal's
+    /// colors, so that the tab bar matches the color scheme: the tab bar is
+    /// a shade darker than the terminal background (or for light schemes,
+    /// a little darker still), and inactive tab titles are dimmed.
+    pub fn fancy_tab_bar_colors(&self, palette: &ColorPalette) -> FancyTabBarColors {
+        let configured = self
+            .config
+            .colors
+            .as_ref()
+            .and_then(|c| c.tab_bar.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        let frame = &self.config.window_frame;
+        let focused = self.focused.is_some();
+        let configured_bar_bg: SrgbaTuple = if focused {
+            frame.active_titlebar_bg
+        } else {
+            frame.inactive_titlebar_bg
+        }
+        .into();
+        let configured_bar_fg: SrgbaTuple = if focused {
+            frame.active_titlebar_fg
+        } else {
+            frame.inactive_titlebar_fg
+        }
+        .into();
+
+        if !self.config.connect_active_tab_to_pane {
+            return FancyTabBarColors {
+                tabs: configured,
+                bar_bg: configured_bar_bg,
+                bar_fg: configured_bar_fg,
+            };
+        }
+
+        let bg = palette.background;
+        let fg = palette.foreground;
+        let black = SrgbaTuple(0., 0., 0., 1.);
+        let bar_bg = if !frame.titlebar_bg_is_default() {
+            configured_bar_bg
+        } else if is_dark(bg) {
+            mix(bg, black, 0.4)
+        } else {
+            mix(bg, black, 0.1)
+        };
+        let bar_fg = if !frame.titlebar_fg_is_default() {
+            configured_bar_fg
+        } else {
+            mix(fg, bar_bg, 0.2)
+        };
+
+        let tab = |bg_color: SrgbaTuple, fg_color: SrgbaTuple| config::TabBarColor {
+            bg_color: bg_color.into(),
+            fg_color: fg_color.into(),
+            ..Default::default()
+        };
+        let dim = mix(fg, bar_bg, 0.45);
+        let hover_bg = mix(bar_bg, fg, 0.09);
+
+        FancyTabBarColors {
+            tabs: TabBarColors {
+                background: configured.background.or(Some(bar_bg.into())),
+                active_tab: configured.active_tab.or(Some(tab(bg, fg))),
+                inactive_tab: configured.inactive_tab.or(Some(tab(bar_bg, dim))),
+                inactive_tab_hover: configured.inactive_tab_hover.or(Some(tab(hover_bg, fg))),
+                new_tab: configured.new_tab.or(Some(tab(bar_bg, dim))),
+                new_tab_hover: configured.new_tab_hover.or(Some(tab(hover_bg, fg))),
+                inactive_tab_edge: configured
+                    .inactive_tab_edge
+                    .or(Some(mix(bar_bg, fg, 0.06).into())),
+                inactive_tab_edge_hover: configured.inactive_tab_edge_hover,
+            },
+            bar_bg,
+            bar_fg,
+        }
+    }
+}
+
+/// The color of the faint rim along the active tab's edge: the terminal
+/// background lifted towards the text color for dark color schemes, so that
+/// it is a little lighter than the tab, or darkened for light ones, where a
+/// highlight wouldn't show. It's opaque because the curves at the corners
+/// are drawn as shapes, which ignore transparency.
+fn tab_highlight(palette: &ColorPalette, bar_bg: SrgbaTuple) -> window::color::LinearRgba {
+    if is_dark(palette.background) {
+        mix(palette.background, palette.foreground, 0.25).to_linear()
+    } else {
+        mix(bar_bg, SrgbaTuple(0., 0., 0., 1.), 0.15).to_linear()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RimCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// The rim around one of the active tab's rounded corners: a 1px wide
+/// quarter ring in a `radius` sized square, whose outer edge is the same
+/// curve as the SQUARE_MINUS_*_DISC shape that rounds the corner off, and
+/// whose ends meet the straight 1px edges either side of it. It's filled
+/// rather than stroked, so that its edges line up exactly with those.
+fn rim_ring(corner: RimCorner, radius: f32) -> &'static [Poly] {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<(RimCorner, i8), &'static [Poly]>> =
+            RefCell::new(HashMap::new());
+    }
+    let r = (radius.round() as i64).clamp(2, 127) as i8;
+    CACHE.with(|cache| {
+        *cache.borrow_mut().entry((corner, r)).or_insert_with(|| {
+            use BlockCoord::{Frac, One, Zero};
+            // One pixel in, from either edge
+            let d = Frac(1, r);
+            let nd = Frac(r - 1, r);
+            let path: Vec<PolyCommand> = match corner {
+                RimCorner::TopLeft => vec![
+                    PolyCommand::MoveTo(Zero, One),
+                    PolyCommand::QuadTo {
+                        control: (Zero, Zero),
+                        to: (One, Zero),
+                    },
+                    PolyCommand::LineTo(One, d),
+                    PolyCommand::QuadTo {
+                        control: (d, d),
+                        to: (d, One),
+                    },
+                    PolyCommand::LineTo(Zero, One),
+                ],
+                RimCorner::TopRight => vec![
+                    PolyCommand::MoveTo(Zero, Zero),
+                    PolyCommand::QuadTo {
+                        control: (One, Zero),
+                        to: (One, One),
+                    },
+                    PolyCommand::LineTo(nd, One),
+                    PolyCommand::QuadTo {
+                        control: (nd, d),
+                        to: (Zero, d),
+                    },
+                    PolyCommand::LineTo(Zero, Zero),
+                ],
+                RimCorner::BottomLeft => vec![
+                    PolyCommand::MoveTo(Zero, Zero),
+                    PolyCommand::QuadTo {
+                        control: (Zero, One),
+                        to: (One, One),
+                    },
+                    PolyCommand::LineTo(One, nd),
+                    PolyCommand::QuadTo {
+                        control: (d, nd),
+                        to: (d, Zero),
+                    },
+                    PolyCommand::LineTo(Zero, Zero),
+                ],
+                RimCorner::BottomRight => vec![
+                    PolyCommand::MoveTo(One, Zero),
+                    PolyCommand::QuadTo {
+                        control: (One, One),
+                        to: (Zero, One),
+                    },
+                    PolyCommand::LineTo(Zero, nd),
+                    PolyCommand::QuadTo {
+                        control: (nd, nd),
+                        to: (nd, Zero),
+                    },
+                    PolyCommand::LineTo(One, Zero),
+                ],
+            };
+            // Leaked once per corner and radius, as Poly needs 'static data
+            let path: &'static [PolyCommand] = Box::leak(path.into_boxed_slice());
+            Box::leak(Box::new([Poly {
+                path,
+                intensity: BlockAlpha::Full,
+                style: PolyStyle::Fill,
+            }]))
+        })
+    })
 }

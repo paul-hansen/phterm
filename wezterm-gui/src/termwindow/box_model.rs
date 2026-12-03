@@ -923,8 +923,20 @@ impl super::TermWindow {
             ComputedElementContent::Children(kids) => {
                 drop(layers);
 
+                // Resolve an inherited text color before handing it down, so
+                // that text inherits its color through any depth of nesting
+                // rather than only from its immediate parent. (Backgrounds
+                // are left alone: an inherited background deeper down is
+                // deliberately transparent.)
+                let mut effective = colors.clone();
+                if let Some(inherited) = inherited_colors {
+                    if effective.text == InheritableColor::Inherited {
+                        effective.text = inherited.text.clone();
+                    }
+                }
+
                 for kid in kids {
-                    self.render_element(kid, gl_state, Some(colors))?;
+                    self.render_element(kid, gl_state, Some(&effective))?;
                 }
             }
             ComputedElementContent::Poly { poly, line_width } => {

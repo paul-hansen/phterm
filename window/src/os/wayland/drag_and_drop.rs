@@ -15,6 +15,11 @@ use super::WaylandConnection;
 pub struct DragAndDropSession {
     pub window_id: usize,
     pub drag_offer: DragOffer,
+    /// True if this is one of our own internal drags (eg: a tab)
+    pub internal: bool,
+    /// The last known pointer position, in surface coordinates
+    pub x: f64,
+    pub y: f64,
 }
 
 /// A window ID paired with a read pipe for receiving drag-and-drop'ed content data.
