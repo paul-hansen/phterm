@@ -83,6 +83,7 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
+mod tabdrag;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -401,6 +402,10 @@ pub struct TermWindow {
     show_scroll_bar: bool,
     tab_bar: TabBarState,
     fancy_tab_bar: Option<box_model::ComputedElement>,
+    /// State of an in-progress tab drag (reorder or tear-off)
+    tab_drag: Option<tabdrag::TabDrag>,
+    /// Firefox-style tab sizing and overflow state for the fancy tab bar
+    tab_strip: tabdrag::TabStripState,
     pub right_status: String,
     pub left_status: String,
     last_ui_item: Option<UIItem>,
@@ -723,6 +728,8 @@ impl TermWindow {
             show_scroll_bar: config.enable_scroll_bar,
             tab_bar: TabBarState::default(),
             fancy_tab_bar: None,
+            tab_drag: None,
+            tab_strip: tabdrag::TabStripState::default(),
             right_status: String::new(),
             left_status: String::new(),
             last_mouse_coords: (0, -1),

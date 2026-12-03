@@ -121,6 +121,20 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* Browser-style tabs in the fancy tab bar:
+    * Tabs can be dragged to reorder them, and dragged out of the tab bar to
+      move them into a new window. See
+      [enable_tab_drag_and_drop](config/lua/config/enable_tab_drag_and_drop.md).
+    * Tabs all have the same width and shrink evenly as more are opened, down
+      to [tab_min_width](config/lua/config/tab_min_width.md), after which the
+      tab bar scrolls, with arrows at either end and the active tab kept in view.
+      Narrow inactive tabs only show their close button on hover, and closing a
+      tab with the mouse keeps the other tabs' width until the mouse leaves the
+      tab bar. Set [fixed_width_tabs](config/lua/config/fixed_width_tabs.md) to
+      `false` to size tabs to their titles as before.
+    * Double clicking or middle clicking an empty part of the tab bar opens a
+      new tab. Double clicking still maximizes the window when the tab bar is
+      the titlebar (`window_decorations = "INTEGRATED_BUTTONS|RESIZE"`).
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.
