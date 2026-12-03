@@ -135,6 +135,12 @@ As features stabilize some brief notes about them will accumulate here.
     * Double clicking or middle clicking an empty part of the tab bar opens a
       new tab. Double clicking still maximizes the window when the tab bar is
       the titlebar (`window_decorations = "INTEGRATED_BUTTONS|RESIZE"`).
+    * macOS: double clicking an empty part of the tab bar now does what double
+      clicking the titlebar does (zoom, minimize or nothing, as chosen in
+      System Settings), whatever `window_decorations` is set to. Previously it
+      only zoomed with `window_decorations = "INTEGRATED_BUTTONS|RESIZE"`, so
+      with a native titlebar, double clicking the tab bar just under it did
+      nothing.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.

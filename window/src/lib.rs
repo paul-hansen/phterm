@@ -323,6 +323,14 @@ pub trait WindowOps {
     fn restore(&self) {}
     fn focus(&self) {}
 
+    /// Perform whatever the user has configured the system to do when a
+    /// window's titlebar is double clicked (zoom, minimize or nothing).
+    /// Returns false on platforms where there is no such system-wide
+    /// preference, leaving the caller to decide what to do.
+    fn titlebar_double_click(&self) -> bool {
+        false
+    }
+
     /// Focus the window using an activation token obtained from another
     /// client, such as a notification server. Platforms that don't use
     /// activation tokens fall back to `focus`.
