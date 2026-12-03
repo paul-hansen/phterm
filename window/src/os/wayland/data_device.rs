@@ -8,7 +8,9 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::Proxy;
 
 use crate::wayland::pointer::PointerUserData;
-use crate::wayland::SurfaceUserData;
+use crate::wayland::{SurfaceUserData, WaylandConnection};
+use crate::WindowEvent;
+use wayland_client::protocol::wl_data_source::WlDataSource;
 
 use super::copy_and_paste::write_selection_to_pipe;
 use super::drag_and_drop::{DragAndDropSession, WindowAndPipe};
@@ -16,6 +18,45 @@ use super::state::WaylandState;
 
 pub(super) const TEXT_MIME_TYPE: &str = "text/plain;charset=utf-8";
 pub(super) const URI_MIME_TYPE: &str = "text/uri-list";
+/// Offered by drags started with `start_internal_drag`. The data itself
+/// is never transferred: only our own windows understand this type, and
+/// they share the drag state in-process.
+pub(super) const INTERNAL_DRAG_MIME_TYPE: &str = "application/x-wezterm-internal-drag";
+
+/// Tell `window_id` about the pointer position during an internal drag
+fn dispatch_internal_drag(window_id: usize, x: f64, y: f64, dropped: bool) {
+    WaylandConnection::with_window_inner(window_id, move |inner| {
+        let coords = inner.surface_point_to_pixels(x, y);
+        inner.dispatch_event(if dropped {
+            WindowEvent::InternalDragDrop { coords }
+        } else {
+            WindowEvent::InternalDragMotion { coords }
+        });
+        Ok(())
+    });
+}
+
+impl WaylandState {
+    /// If `source` is our internal drag, finish it and tell the window
+    /// that started it how it ended. Returns false if it isn't ours.
+    fn end_internal_drag(&mut self, source: &WlDataSource, finished: bool) -> bool {
+        match &self.internal_drag {
+            Some(drag) if drag.source.inner() == source => {}
+            _ => return false,
+        }
+        let drag = self.internal_drag.take().unwrap();
+        let dropped = finished || drag.dropped;
+        drag.icon.destroy();
+        source.destroy();
+        let window_id = drag.window_id;
+        log::trace!("internal drag ended for window {window_id}, dropped={dropped}");
+        WaylandConnection::with_window_inner(window_id, move |inner| {
+            inner.dispatch_event(WindowEvent::InternalDragEnded { dropped });
+            Ok(())
+        });
+        true
+    }
+}
 
 impl DataDeviceHandler for WaylandState {
     fn enter(
@@ -23,8 +64,8 @@ impl DataDeviceHandler for WaylandState {
         _conn: &wayland_client::Connection,
         _qh: &wayland_client::QueueHandle<Self>,
         data_device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
         _surface: &WlSurface,
     ) {
         let data = match self.data_device {
@@ -45,15 +86,27 @@ impl DataDeviceHandler for WaylandState {
             None => return,
         };
 
-        drag_offer.with_mime_types(|mime_types| {
+        let internal = drag_offer.with_mime_types(|mime_types| {
             log::trace!("Data offer mime_types: {:?}", mime_types);
-
-            if let Some(mime) = mime_types.iter().find(|s| *s == URI_MIME_TYPE) {
-                drag_offer.accept_mime_type(*self.last_serial.borrow(), Some(mime.clone()));
-            }
+            mime_types.iter().any(|s| s == INTERNAL_DRAG_MIME_TYPE)
         });
 
-        drag_offer.set_actions(DndAction::None | DndAction::Copy, DndAction::None);
+        if internal {
+            drag_offer.accept_mime_type(
+                *self.last_serial.borrow(),
+                Some(INTERNAL_DRAG_MIME_TYPE.to_string()),
+            );
+            drag_offer.set_actions(DndAction::Move, DndAction::Move);
+            dispatch_internal_drag(window_id, x, y, false);
+        } else {
+            drag_offer.with_mime_types(|mime_types| {
+                if let Some(mime) = mime_types.iter().find(|s| *s == URI_MIME_TYPE) {
+                    drag_offer.accept_mime_type(*self.last_serial.borrow(), Some(mime.clone()));
+                }
+            });
+
+            drag_offer.set_actions(DndAction::None | DndAction::Copy, DndAction::None);
+        }
 
         let pointer = self.pointer.as_mut().unwrap();
         let mut pstate = pointer
@@ -67,6 +120,9 @@ impl DataDeviceHandler for WaylandState {
         pstate.drag_and_drop_session = Some(DragAndDropSession {
             window_id,
             drag_offer,
+            internal,
+            x,
+            y,
         });
         log::trace!("DnD: session started for window_id={}", window_id);
     }
@@ -86,6 +142,13 @@ impl DataDeviceHandler for WaylandState {
             .lock()
             .unwrap();
         if let Some(session) = pstate.drag_and_drop_session.take() {
+            if session.internal {
+                let window_id = session.window_id;
+                WaylandConnection::with_window_inner(window_id, move |inner| {
+                    inner.dispatch_event(WindowEvent::InternalDragLeave);
+                    Ok(())
+                });
+            }
             session.drag_offer.destroy();
             log::trace!("DnD: session ended for window_id={}", session.window_id);
         }
@@ -96,9 +159,24 @@ impl DataDeviceHandler for WaylandState {
         _conn: &wayland_client::Connection,
         _qh: &wayland_client::QueueHandle<Self>,
         _data_device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
     ) {
+        let pointer = self.pointer.as_mut().unwrap();
+        let mut pstate = pointer
+            .pointer()
+            .data::<PointerUserData>()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap();
+        if let Some(session) = pstate.drag_and_drop_session.as_mut() {
+            session.x = x;
+            session.y = y;
+            if session.internal {
+                dispatch_internal_drag(session.window_id, x, y, false);
+            }
+        }
     }
 
     fn selection(
@@ -144,6 +222,16 @@ impl DataDeviceHandler for WaylandState {
             log::warn!("DnD: in drop_performed but no session active");
             return;
         };
+        drop(pstate);
+        if dnd_session.internal {
+            dispatch_internal_drag(dnd_session.window_id, dnd_session.x, dnd_session.y, true);
+            if let Some(drag) = self.internal_drag.as_mut() {
+                drag.dropped = true;
+            }
+            dnd_session.drag_offer.finish();
+            dnd_session.drag_offer.destroy();
+            return;
+        }
         if let Some(WindowAndPipe { window_id, read }) = dnd_session.create_pipe_for_drop() {
             std::thread::spawn(move || {
                 if let Some(paths) = DragAndDropSession::read_paths_from_pipe(read) {
@@ -212,6 +300,9 @@ impl DataSourceHandler for WaylandState {
         _qh: &wayland_client::QueueHandle<Self>,
         source: &wayland_client::protocol::wl_data_source::WlDataSource,
     ) {
+        if self.end_internal_drag(source, false) {
+            return;
+        }
         self.copy_paste_source.take();
         source.destroy();
     }
@@ -228,8 +319,9 @@ impl DataSourceHandler for WaylandState {
         &mut self,
         _conn: &wayland_client::Connection,
         _qh: &wayland_client::QueueHandle<Self>,
-        _source: &wayland_client::protocol::wl_data_source::WlDataSource,
+        source: &wayland_client::protocol::wl_data_source::WlDataSource,
     ) {
+        self.end_internal_drag(source, true);
     }
 
     fn action(

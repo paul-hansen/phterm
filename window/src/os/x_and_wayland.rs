@@ -346,6 +346,14 @@ impl WindowOps for Window {
         }
     }
 
+    fn start_internal_drag(&self, preview: crate::bitmaps::Image, hotspot: crate::Point) -> bool {
+        match self {
+            Self::X11(x) => x.start_internal_drag(preview, hotspot),
+            #[cfg(feature = "wayland")]
+            Self::Wayland(w) => w.start_internal_drag(preview, hotspot),
+        }
+    }
+
     fn maximize(&self) {
         match self {
             Self::X11(x) => x.maximize(),

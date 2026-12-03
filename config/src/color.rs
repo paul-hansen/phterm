@@ -645,6 +645,22 @@ impl Default for WindowFrameConfig {
     }
 }
 
+impl WindowFrameConfig {
+    /// True if neither of the titlebar background colors were configured,
+    /// so that the fancy tab bar may derive its colors from the color
+    /// scheme instead
+    pub fn titlebar_bg_is_default(&self) -> bool {
+        self.active_titlebar_bg == default_active_titlebar_bg()
+            && self.inactive_titlebar_bg == default_inactive_titlebar_bg()
+    }
+
+    /// True if neither of the titlebar text colors were configured
+    pub fn titlebar_fg_is_default(&self) -> bool {
+        self.active_titlebar_fg == default_active_titlebar_fg()
+            && self.inactive_titlebar_fg == default_inactive_titlebar_fg()
+    }
+}
+
 fn default_inactive_titlebar_bg() -> RgbaColor {
     RgbColor::new_8bpc(0x33, 0x33, 0x33).into()
 }

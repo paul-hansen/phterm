@@ -520,6 +520,12 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub fixed_width_tabs: bool,
 
+    /// When using the fancy tab bar, draw the active tab in the terminal's
+    /// background color, with rounded corners that flow into the pane
+    /// below it, and show inactive tabs as floating pills on hover.
+    #[dynamic(default = "default_true")]
+    pub connect_active_tab_to_pane: bool,
+
     /// The narrowest that a fancy tab bar tab may shrink to, in cells,
     /// before the tab bar starts to overflow and scroll instead.
     #[dynamic(default = "default_tab_min_width")]

@@ -901,6 +901,9 @@ impl TermWindow {
                 myself.created(RenderContext::WebGpu(Rc::clone(&webgpu)))?;
             }
             myself.load_os_parameters();
+            // Build the tab bar (and decide whether it is shown) before
+            // the first frame, rather than flashing an empty tab bar
+            myself.update_title();
             window.show();
             myself.subscribe_to_pane_updates();
             myself.emit_window_event("window-config-reloaded", None);
@@ -1079,6 +1082,22 @@ impl TermWindow {
                 Ok(true)
             }
             WindowEvent::DraggedFile(_) => Ok(true),
+            WindowEvent::InternalDragMotion { coords } => {
+                self.tab_drag_over(Some(coords), window);
+                Ok(true)
+            }
+            WindowEvent::InternalDragLeave => {
+                self.tab_drag_over(None, window);
+                Ok(true)
+            }
+            WindowEvent::InternalDragDrop { coords } => {
+                self.tab_dropped(coords, window);
+                Ok(true)
+            }
+            WindowEvent::InternalDragEnded { dropped } => {
+                self.tab_drag_ended(dropped, window);
+                Ok(true)
+            }
         }
     }
 

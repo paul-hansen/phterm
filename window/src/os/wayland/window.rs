@@ -84,8 +84,11 @@ impl WaylandDimensions for Dimensions {
     }
 }
 
+use super::data_device::INTERNAL_DRAG_MIME_TYPE;
 use super::pointer::{PendingMouse, PointerUserData};
-use super::state::WaylandState;
+use super::state::{InternalDrag, WaylandState};
+use crate::bitmaps::{BitmapImage, Image};
+use wayland_client::protocol::wl_data_device_manager::DndAction;
 
 #[derive(Debug)]
 pub(super) struct KeyRepeatState {
@@ -304,6 +307,7 @@ impl WaylandWindow {
 
         let inner = Rc::new(RefCell::new(WaylandWindowInner {
             events: WindowEventSender::new(event_handler),
+            window_id,
             surface_factor: 1.0,
             invalidated: false,
             window: Some(window),
@@ -526,6 +530,14 @@ impl WindowOps for WaylandWindow {
         self.focus_with_activation_token(None)
     }
 
+    fn start_internal_drag(&self, preview: Image, hotspot: Point) -> bool {
+        WaylandConnection::with_window_inner(self.0, move |inner| {
+            inner.start_internal_drag(preview, hotspot);
+            Ok(())
+        });
+        true
+    }
+
     fn focus_with_activation_token(&self, token: Option<String>) {
         WaylandConnection::with_window_inner(self.0, move |inner| {
             inner.activate(token);
@@ -595,6 +607,7 @@ pub(crate) fn read_pipe_with_timeout(mut file: ReadPipe) -> anyhow::Result<Strin
 
 pub struct WaylandWindowInner {
     pub(crate) events: WindowEventSender,
+    window_id: usize,
     surface_factor: f64,
     window: Option<XdgWindow>,
     pub(super) window_frame: FallbackFrame<WaylandState>,
@@ -733,6 +746,100 @@ impl WaylandWindowInner {
 
     pub(super) fn dispatch_dropped_files(&mut self, paths: Vec<PathBuf>) {
         self.events.dispatch(WindowEvent::DroppedFile(paths));
+    }
+
+    /// Convert surface-local coordinates from a data device event to pixels
+    pub(super) fn surface_point_to_pixels(&self, x: f64, y: f64) -> Point {
+        Point::new(
+            self.surface_to_pixels(x as i32) as isize,
+            self.surface_to_pixels(y as i32) as isize,
+        )
+    }
+
+    pub(super) fn dispatch_event(&mut self, event: WindowEvent) {
+        self.events.dispatch(event);
+    }
+
+    fn start_internal_drag(&mut self, preview: Image, hotspot: Point) {
+        if let Err(err) = self.try_start_internal_drag(preview, hotspot) {
+            log::error!("Unable to start drag: {err:#}");
+            self.events
+                .dispatch(WindowEvent::InternalDragEnded { dropped: false });
+        }
+    }
+
+    fn try_start_internal_drag(&mut self, preview: Image, hotspot: Point) -> anyhow::Result<()> {
+        let conn = Connection::get().unwrap().wayland();
+        let qh = conn.event_queue.borrow().handle();
+        let mut state = conn.wayland_state.borrow_mut();
+        let serial = *state.last_serial.borrow();
+
+        if state.data_device.is_none() {
+            bail!("no data device");
+        }
+
+        let source = state.data_device_manager_state.create_drag_and_drop_source(
+            &qh,
+            [INTERNAL_DRAG_MIME_TYPE],
+            DndAction::Move,
+        );
+
+        // The preview is drawn at our scale, so tell the compositor to
+        // scale it down accordingly
+        let scale = (self.surface_factor.round() as i32).max(1);
+        let (width, height) = preview.image_dimensions();
+        let icon = state.compositor.create_surface(&qh);
+        let buffer = {
+            let mut pool = state.mem_pool.borrow_mut();
+            let (buffer, canvas) = pool.create_buffer(
+                width as i32,
+                height as i32,
+                width as i32 * 4,
+                wayland_client::protocol::wl_shm::Format::Argb8888,
+            )?;
+            // ARGB8888 is premultiplied and little-endian, so BGRA in memory
+            for (dest, src) in canvas
+                .chunks_exact_mut(4)
+                .zip(preview.pixel_data_slice().chunks_exact(4))
+            {
+                let alpha = src[3] as u32;
+                dest[0] = ((src[2] as u32 * alpha) / 255) as u8;
+                dest[1] = ((src[1] as u32 * alpha) / 255) as u8;
+                dest[2] = ((src[0] as u32 * alpha) / 255) as u8;
+                dest[3] = alpha as u8;
+            }
+            buffer
+        };
+        icon.set_buffer_scale(scale);
+        let (hot_x, hot_y) = (-(hotspot.x as i32 / scale), -(hotspot.y as i32 / scale));
+        if icon.version() >= 5 {
+            icon.attach(Some(buffer.wl_buffer()), 0, 0);
+            icon.offset(hot_x, hot_y);
+        } else {
+            icon.attach(Some(buffer.wl_buffer()), hot_x, hot_y);
+        }
+        icon.damage_buffer(0, 0, width as i32, height as i32);
+        icon.commit();
+
+        source.start_drag(
+            state.data_device.as_ref().unwrap(),
+            self.surface(),
+            Some(&icon),
+            serial,
+        );
+
+        // The compositor now owns the pointer until the drag ends, and we
+        // won't see the button being released
+        self.mouse_buttons = MouseButtons::NONE;
+
+        state.internal_drag.replace(InternalDrag {
+            source,
+            window_id: self.window_id,
+            icon,
+            _buffer: buffer,
+            dropped: false,
+        });
+        Ok(())
     }
 
     pub(crate) fn dispatch_pending_mouse(&mut self) {
