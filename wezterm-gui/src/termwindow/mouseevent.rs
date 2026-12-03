@@ -162,6 +162,11 @@ impl super::TermWindow {
             }
 
             WMEK::Move => {
+                if self.window_drag_position.is_some() && !event.mouse_buttons.contains(WMB::LEFT) {
+                    // The system took over the drag (eg: to move the window
+                    // itself) and we never saw the button being released
+                    self.window_drag_position.take();
+                }
                 if let Some(start) = self.window_drag_position.as_ref() {
                     // Dragging the window
                     // Compute the distance since the initial event
@@ -486,8 +491,10 @@ impl super::TermWindow {
             WMEK::Press(MousePress::Left) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
                     self.activate_tab(tab_idx as isize).ok();
-                    if let Some(item_x) = self.last_ui_item.as_ref().map(|item| item.x) {
-                        self.tab_press(tab_idx, item_x, &event);
+                    if let Some((item_x, item_y)) =
+                        self.last_ui_item.as_ref().map(|item| (item.x, item.y))
+                    {
+                        self.tab_press(tab_idx, item_x, item_y, &event);
                     }
                 }
                 TabBarItem::ScrollLeft => {
@@ -533,8 +540,10 @@ impl super::TermWindow {
                             }
                         }
                     }
-                    // Potentially starting a drag by the tab bar
-                    if !maximized {
+                    // Potentially starting a drag by the tab bar. On macOS,
+                    // request_drag_move below lets the system move the
+                    // window instead, which also allows tiling it.
+                    if !maximized && !cfg!(target_os = "macos") {
                         self.window_drag_position.replace(event.clone());
                     }
                     context.request_drag_move();

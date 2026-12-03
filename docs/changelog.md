@@ -122,8 +122,11 @@ As features stabilize some brief notes about them will accumulate here.
 
 #### New
 * Browser-style tabs in the fancy tab bar:
-    * Tabs can be dragged to reorder them, and dragged out of the tab bar to
-      move them into a new window. See
+    * Tabs can be dragged to reorder them. On Wayland and macOS, pulling a
+      tab out of the tab bar shows a preview of it under the pointer, and it
+      can be dropped onto another WezTerm window to move it there, or
+      anywhere else to move it into a new window. On X11 and Windows,
+      dragging a tab out of the tab bar moves it into a new window. See
       [enable_tab_drag_and_drop](config/lua/config/enable_tab_drag_and_drop.md).
     * Tabs all have the same width and shrink evenly as more are opened, down
       to [tab_min_width](config/lua/config/tab_min_width.md), after which the
@@ -132,6 +135,11 @@ As features stabilize some brief notes about them will accumulate here.
       tab with the mouse keeps the other tabs' width until the mouse leaves the
       tab bar. Set [fixed_width_tabs](config/lua/config/fixed_width_tabs.md) to
       `false` to size tabs to their titles as before.
+    * The active tab takes on the terminal's background color and joins the
+      pane below it with rounded corners and a faint rim, and inactive tabs
+      only get a background under the mouse. Unless configured, the tab bar's
+      colors are now derived from the color scheme. See
+      [connect_active_tab_to_pane](config/lua/config/connect_active_tab_to_pane.md).
     * Double clicking or middle clicking an empty part of the tab bar opens a
       new tab. Double clicking still maximizes the window when the tab bar is
       the titlebar (`window_decorations = "INTEGRATED_BUTTONS|RESIZE"`).
@@ -141,6 +149,10 @@ As features stabilize some brief notes about them will accumulate here.
       only zoomed with `window_decorations = "INTEGRATED_BUTTONS|RESIZE"`, so
       with a native titlebar, double clicking the tab bar just under it did
       nothing.
+    * macOS: tabs can now be dragged when the tab bar is in the titlebar
+      (`window_decorations = "INTEGRATED_BUTTONS|RESIZE"`). Previously macOS
+      moved the window instead. Dragging the empty part of the tab bar moves
+      the window using the system's own window dragging.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.

@@ -88,6 +88,10 @@ impl MyWindow {
             | WindowEvent::DroppedUrl(_)
             | WindowEvent::DroppedString(_)
             | WindowEvent::PerformKeyAssignment(_)
+            | WindowEvent::InternalDragMotion { .. }
+            | WindowEvent::InternalDragLeave
+            | WindowEvent::InternalDragDrop { .. }
+            | WindowEvent::InternalDragEnded { .. }
             | WindowEvent::MouseLeave
             | WindowEvent::SetInnerSizeCompleted => {}
         }
