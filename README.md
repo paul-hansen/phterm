@@ -31,6 +31,10 @@ Sponsor Wez at https://wezterm.org/sponsor.html
   Wayland, raising the window uses xdg-activation, which also makes `window:focus()`
   work there. Messages containing `;` are shown in full instead of being dropped or
   cut short.
+- Browser-style tabs. Drag tabs to reorder them, or drag one out of the tab bar to move
+  it into a new window. Tabs are all the same width and shrink evenly as you open more,
+  then scroll with arrows once they reach a minimum width. Double or middle click the
+  empty part of the tab bar to open a new tab.
 
 See the [changelog](docs/changelog.md) for details. Everything else is upstream
 wezterm, so the [upstream docs](https://wezterm.org/) apply and your existing
@@ -49,6 +53,9 @@ wezterm, so the [upstream docs](https://wezterm.org/) apply and your existing
   and `mux_output_parser_coalesce_delay_ms` to `0` (upstream: `3`), to cut typing
   latency. Set them in your config to get upstream's behavior back, e.g. if a
   full-screen program that doesn't use synchronized output shows half-drawn screens.
+- **Tabs look different.** With the default fancy tab bar every tab is now
+  `tab_max_width` cells wide instead of fitting its title. Set
+  `config.fixed_width_tabs = false` to get upstream's sizing back.
 - **Update notifications come from this fork.** The built-in update checker looks at
   this repo's releases instead of upstream's, and links to the release notes here.
 - **Unsigned builds.** The macOS and Windows builds aren't code signed; see the

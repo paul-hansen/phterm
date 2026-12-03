@@ -29,9 +29,16 @@ pub enum TabBarItem {
     None,
     LeftStatus,
     RightStatus,
-    Tab { tab_idx: usize, active: bool },
+    Tab {
+        tab_idx: usize,
+        active: bool,
+    },
     NewTabButton,
     WindowButton(IntegratedTitleButton),
+    /// Overflow arrows shown by the fancy tab bar when there are more
+    /// tabs than fit at their minimum width.
+    ScrollLeft,
+    ScrollRight,
 }
 
 #[derive(Clone, Debug, PartialEq)]

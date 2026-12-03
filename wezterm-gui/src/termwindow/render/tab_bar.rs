@@ -22,6 +22,7 @@ impl crate::TermWindow {
             }
 
             self.ui_items.append(&mut self.paint_fancy_tab_bar()?);
+            self.tab_layout_updated();
             return Ok(());
         }
 
@@ -42,6 +43,7 @@ impl crate::TermWindow {
             self.render_metrics.cell_size.height as usize,
             self.render_metrics.cell_size.width as usize,
         ));
+        self.tab_layout_updated();
 
         let window_is_transparent =
             !self.window_background.is_empty() || self.config.window_background_opacity != 1.0;
