@@ -51,7 +51,6 @@ wezterm, so the [upstream docs](https://wezterm.org/) apply and your existing
   full-screen program that doesn't use synchronized output shows half-drawn screens.
 - **Update notifications come from this fork.** The built-in update checker looks at
   this repo's releases instead of upstream's, and links to the release notes here.
-  Builds older than this change still check upstream, so update manually once.
 - **Unsigned builds.** The macOS and Windows builds aren't code signed; see the
   install steps below for getting past the OS warnings.
 - **Upstream changes are pulled in periodically** by rebasing these changes onto
