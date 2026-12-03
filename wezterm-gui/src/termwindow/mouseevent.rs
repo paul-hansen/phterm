@@ -506,6 +506,17 @@ impl super::TermWindow {
                     let double_click = self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2);
                     let tab_bar_is_titlebar = self.config.window_decorations
                         == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE;
+                    if double_click {
+                        if let Some(window) = self.window.as_ref() {
+                            // On macOS the tab bar sits in or right under the
+                            // titlebar and looks like part of it, so treat it
+                            // like the titlebar, honoring the system setting
+                            if window.titlebar_double_click() {
+                                context.set_cursor(Some(CursorIcon::Default));
+                                return;
+                            }
+                        }
+                    }
                     if double_click && !tab_bar_is_titlebar {
                         // Like a browser, double clicking the empty part
                         // of the tab bar opens a new tab

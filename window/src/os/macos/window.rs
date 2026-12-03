@@ -863,6 +863,14 @@ impl WindowOps for Window {
         });
     }
 
+    fn titlebar_double_click(&self) -> bool {
+        Connection::with_window_inner(self.id, move |inner| {
+            inner.titlebar_double_click();
+            Ok(())
+        });
+        true
+    }
+
     fn restore(&self) {
         Connection::with_window_inner(self.id, move |inner| {
             inner.restore();
@@ -1362,6 +1370,47 @@ impl WindowInner {
             unsafe {
                 NSWindow::zoom_(*self.window, nil);
             }
+        }
+    }
+
+    /// Do what a double click on a native titlebar does, as chosen by
+    /// "Double-click a window's title bar to" in System Settings
+    fn titlebar_double_click(&mut self) {
+        enum Action {
+            Zoom,
+            Minimize,
+            Nothing,
+        }
+        let action = unsafe {
+            let defaults: id = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            let key = nsstring("AppleActionOnDoubleClick");
+            let value: id = msg_send![defaults, stringForKey: *key];
+            if value.is_null() {
+                // Older systems used a boolean preference instead
+                let key = nsstring("AppleMiniaturizeOnDoubleClick");
+                let minimize: BOOL = msg_send![defaults, boolForKey: *key];
+                if minimize == YES {
+                    Action::Minimize
+                } else {
+                    Action::Zoom
+                }
+            } else {
+                match nsstring_to_str(value) {
+                    "Minimize" => Action::Minimize,
+                    "None" => Action::Nothing,
+                    // "Maximize" (zoom) and "Fill"; zooming fills the
+                    // screen's visible area, which is a close match
+                    _ => Action::Zoom,
+                }
+            }
+        };
+        match action {
+            Action::Zoom => unsafe {
+                // zoom: toggles, just like the native titlebar does
+                NSWindow::zoom_(*self.window, nil);
+            },
+            Action::Minimize => self.hide(),
+            Action::Nothing => {}
         }
     }
 
