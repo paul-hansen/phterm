@@ -514,6 +514,22 @@ pub struct Config {
     #[dynamic(default = "default_tab_max_width")]
     pub tab_max_width: usize,
 
+    /// When using the fancy tab bar, give every tab the same width
+    /// (tab_max_width) and shrink them all evenly once they no longer
+    /// fit, rather than sizing each tab to fit its title.
+    #[dynamic(default = "default_true")]
+    pub fixed_width_tabs: bool,
+
+    /// The narrowest that a fancy tab bar tab may shrink to, in cells,
+    /// before the tab bar starts to overflow and scroll instead.
+    #[dynamic(default = "default_tab_min_width")]
+    pub tab_min_width: usize,
+
+    /// If true, tabs can be dragged with the mouse to reorder them, and
+    /// dragged out of the tab bar to move them into a new window.
+    #[dynamic(default = "default_true")]
+    pub enable_tab_drag_and_drop: bool,
+
     /// If true, hide the tab bar if the window only has a single tab.
     #[dynamic(default)]
     pub hide_tab_bar_if_only_one_tab: bool,
@@ -1887,6 +1903,10 @@ fn default_enq_answerback() -> String {
 
 fn default_tab_max_width() -> usize {
     16
+}
+
+fn default_tab_min_width() -> usize {
+    6
 }
 
 fn default_update_interval() -> u64 {

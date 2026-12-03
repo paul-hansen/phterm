@@ -125,6 +125,10 @@ impl super::TermWindow {
             WMEK::Release(ref press) => {
                 self.current_mouse_capture = None;
                 self.current_mouse_buttons.retain(|p| p != press);
+                if press == &MousePress::Left && self.tab_drag_release(&event, context) {
+                    // Completed a tab drag
+                    return;
+                }
                 if press == &MousePress::Left && self.window_drag_position.take().is_some() {
                     // Completed a window drag
                     return;
@@ -179,6 +183,17 @@ impl super::TermWindow {
                     return;
                 }
 
+                if self.tab_drag.is_some() {
+                    if !event.mouse_buttons.contains(WMB::LEFT) {
+                        // We missed the release; abandon the drag
+                        self.tab_drag.take();
+                        self.invalidate_fancy_tab_bar();
+                        context.invalidate();
+                    } else if self.tab_drag_motion(&event, context) {
+                        return;
+                    }
+                }
+
                 if let Some((item, start_event)) = self.dragging.take() {
                     self.drag_ui_item(item, start_event, x, y, event, context);
                     return;
@@ -216,6 +231,12 @@ impl super::TermWindow {
             None
         };
 
+        if self.config.use_fancy_tab_bar
+            && matches!(self.current_mouse_capture, None | Some(MouseCapture::UI))
+        {
+            self.update_tab_hover(ui_item.as_ref().map(|item| &item.item_type), context);
+        }
+
         if let Some(item) = ui_item.clone() {
             if capture_mouse {
                 self.current_mouse_capture = Some(MouseCapture::UI);
@@ -246,6 +267,7 @@ impl super::TermWindow {
 
     pub fn mouse_leave_impl(&mut self, context: &dyn WindowOps) {
         self.current_mouse_event = None;
+        self.update_tab_hover(None, context);
         self.update_title();
         context.set_cursor(Some(CursorIcon::Default));
         context.invalidate();
@@ -394,6 +416,7 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => {
                 log::debug!("Should close tab {}", idx);
+                self.lock_tab_widths();
                 self.close_specific_tab(idx, true);
             }
             _ => {}
@@ -463,6 +486,15 @@ impl super::TermWindow {
             WMEK::Press(MousePress::Left) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
                     self.activate_tab(tab_idx as isize).ok();
+                    if let Some(item_x) = self.last_ui_item.as_ref().map(|item| item.x) {
+                        self.tab_press(tab_idx, item_x, &event);
+                    }
+                }
+                TabBarItem::ScrollLeft => {
+                    self.scroll_tab_strip(-1, context);
+                }
+                TabBarItem::ScrollRight => {
+                    self.scroll_tab_strip(1, context);
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Left);
@@ -471,16 +503,22 @@ impl super::TermWindow {
                     let maximized = self
                         .window_state
                         .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
+                    let double_click = self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2);
+                    let tab_bar_is_titlebar = self.config.window_decorations
+                        == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE;
+                    if double_click && !tab_bar_is_titlebar {
+                        // Like a browser, double clicking the empty part
+                        // of the tab bar opens a new tab
+                        self.do_new_tab_button_click(MousePress::Left);
+                        context.set_cursor(Some(CursorIcon::Default));
+                        return;
+                    }
                     if let Some(ref window) = self.window {
-                        if self.config.window_decorations
-                            == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE
-                        {
-                            if self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2) {
-                                if maximized {
-                                    window.restore();
-                                } else {
-                                    window.maximize();
-                                }
+                        if tab_bar_is_titlebar && double_click {
+                            if maximized {
+                                window.restore();
+                            } else {
+                                window.maximize();
                             }
                         }
                     }
@@ -512,15 +550,21 @@ impl super::TermWindow {
             },
             WMEK::Press(MousePress::Middle) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
+                    self.lock_tab_widths();
                     self.close_specific_tab(tab_idx, true);
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Middle);
                 }
-                TabBarItem::None
-                | TabBarItem::LeftStatus
-                | TabBarItem::RightStatus
-                | TabBarItem::WindowButton(_) => {}
+                TabBarItem::None | TabBarItem::RightStatus => {
+                    // Like a browser, middle clicking the empty part of
+                    // the tab bar opens a new tab
+                    self.do_new_tab_button_click(MousePress::Left);
+                }
+                TabBarItem::LeftStatus
+                | TabBarItem::WindowButton(_)
+                | TabBarItem::ScrollLeft
+                | TabBarItem::ScrollRight => {}
             },
             WMEK::Press(MousePress::Right) => match item {
                 TabBarItem::Tab { .. } => {
@@ -532,7 +576,9 @@ impl super::TermWindow {
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
-                | TabBarItem::WindowButton(_) => {}
+                | TabBarItem::WindowButton(_)
+                | TabBarItem::ScrollLeft
+                | TabBarItem::ScrollRight => {}
             },
             WMEK::Move => match item {
                 TabBarItem::None | TabBarItem::LeftStatus | TabBarItem::RightStatus => {
@@ -550,12 +596,17 @@ impl super::TermWindow {
                 }
                 TabBarItem::WindowButton(_)
                 | TabBarItem::Tab { .. }
-                | TabBarItem::NewTabButton { .. } => {}
+                | TabBarItem::NewTabButton { .. }
+                | TabBarItem::ScrollLeft
+                | TabBarItem::ScrollRight => {}
             },
             WMEK::VertWheel(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {
                     self.activate_tab_relative(if n < 1 { 1 } else { -1 }, true)
                         .ok();
+                } else {
+                    // Scroll the tabs when they overflow the tab bar
+                    self.scroll_tab_strip(if n < 1 { 1 } else { -1 }, context);
                 }
             }
             _ => {}
