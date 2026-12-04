@@ -45,6 +45,8 @@ use wayland_client::{Connection as WConnection, Dispatch, Proxy, QueueHandle};
 use wayland_egl::{is_available as egl_is_available, WlEglSurface};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1;
+use wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_v1::XdgToplevelDragV1;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager;
 use wezterm_font::FontConfiguration;
@@ -294,6 +296,7 @@ impl WaylandWindow {
         window
             .xdg_surface()
             .set_window_geometry(x, y, surface_width, surface_height);
+        attach_to_internal_drag(&conn, &window, window_id, x, y);
         window.commit();
 
         let pending_mouse = PendingMouse::create(window_id);
@@ -538,6 +541,21 @@ impl WindowOps for WaylandWindow {
         true
     }
 
+    fn attach_next_window_to_internal_drag(&self, offset: Point) -> bool {
+        let Some(conn) = WaylandConnection::get() else {
+            return false;
+        };
+        let conn = conn.wayland();
+        let Ok(mut state) = conn.wayland_state.try_borrow_mut() else {
+            return false;
+        };
+        if state.toplevel_drag_manager.is_none() {
+            return false;
+        }
+        state.pending_drag_attach.replace((offset, self.0));
+        true
+    }
+
     fn focus_with_activation_token(&self, token: Option<String>) {
         WaylandConnection::with_window_inner(self.0, move |inner| {
             inner.activate(token);
@@ -763,8 +781,17 @@ impl WaylandWindowInner {
     fn start_internal_drag(&mut self, preview: Image, hotspot: Point) {
         if let Err(err) = self.try_start_internal_drag(preview, hotspot) {
             log::error!("Unable to start drag: {err:#}");
-            self.events
-                .dispatch(WindowEvent::InternalDragEnded { dropped: false });
+            if let Some(conn) = WaylandConnection::get() {
+                conn.wayland()
+                    .wayland_state
+                    .borrow_mut()
+                    .pending_drag_attach
+                    .take();
+            }
+            self.events.dispatch(WindowEvent::InternalDragEnded {
+                dropped: false,
+                cancelled: false,
+            });
         }
     }
 
@@ -821,6 +848,13 @@ impl WaylandWindowInner {
         icon.damage_buffer(0, 0, width as i32, height as i32);
         icon.commit();
 
+        // Must be made before the drag starts; a window can then be
+        // attached to it at any point during the drag
+        let toplevel_drag = state
+            .toplevel_drag_manager
+            .as_ref()
+            .map(|manager| manager.get_xdg_toplevel_drag(source.inner(), &qh, GlobalData));
+
         source.start_drag(
             state.data_device.as_ref().unwrap(),
             self.surface(),
@@ -838,6 +872,10 @@ impl WaylandWindowInner {
             icon,
             _buffer: buffer,
             dropped: false,
+            drop_performed: false,
+            toplevel_drag,
+            attached_window: None,
+            icon_hidden: false,
         });
         Ok(())
     }
@@ -1617,6 +1655,16 @@ impl CompositorHandler for WaylandState {
         let surface_data = SurfaceUserData::from_wl(surface);
         let window_id = surface_data.window_id;
 
+        // A window attached to the drag has shown a frame, and now stands
+        // in for the preview under the pointer
+        if let Some(drag) = self.internal_drag.as_mut() {
+            if drag.attached_window == Some(window_id) && !drag.icon_hidden {
+                drag.icon.attach(None, 0, 0);
+                drag.icon.commit();
+                drag.icon_hidden = true;
+            }
+        }
+
         WaylandConnection::with_window_inner(window_id, |inner| {
             inner.next_frame_is_ready();
             Ok(())
@@ -1685,6 +1733,82 @@ impl Dispatch<OrgKdeKwinBlurManager, GlobalData> for WaylandState {
     ) {
         // No events from OrgKdeKwinBlurManager...
     }
+}
+
+impl Dispatch<XdgToplevelDragManagerV1, GlobalData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgToplevelDragManagerV1,
+        _event: <XdgToplevelDragManagerV1 as Proxy>::Event,
+        _data: &GlobalData,
+        _conn: &WConnection,
+        _qhandle: &wayland_client::QueueHandle<Self>,
+    ) {
+        // No events
+    }
+}
+
+impl Dispatch<XdgToplevelDragV1, GlobalData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgToplevelDragV1,
+        _event: <XdgToplevelDragV1 as Proxy>::Event,
+        _data: &GlobalData,
+        _conn: &WConnection,
+        _qhandle: &wayland_client::QueueHandle<Self>,
+    ) {
+        // No events
+    }
+}
+
+/// If `attach_next_window_to_internal_drag` was called, attach `window`,
+/// which is being created and hasn't been committed yet, to the drag in
+/// progress, so that it is mapped under the pointer and moves with it.
+/// `geometry_x`/`geometry_y` are the origin of its window geometry.
+fn attach_to_internal_drag(
+    conn: &WaylandConnection,
+    window: &XdgWindow,
+    window_id: usize,
+    geometry_x: i32,
+    geometry_y: i32,
+) {
+    let (offset, requested_by) = {
+        let mut state = conn.wayland_state.borrow_mut();
+        let has_drag = state
+            .internal_drag
+            .as_ref()
+            .map(|drag| drag.toplevel_drag.is_some())
+            .unwrap_or(false);
+        if !has_drag {
+            // The drag may not have started yet (start_internal_drag runs
+            // deferred), so leave the request for the next window; it is
+            // cleared when the drag ends or fails to start
+            return;
+        }
+        match state.pending_drag_attach.take() {
+            Some(pending) => pending,
+            None => return,
+        }
+    };
+    // The offset is in the pixels of the window that asked; the protocol
+    // wants surface coordinates relative to the window geometry
+    let factor = conn
+        .window_by_id(requested_by)
+        .and_then(|inner| inner.try_borrow().ok().map(|inner| inner.surface_factor))
+        .unwrap_or(1.0)
+        .max(1.0);
+    let mut state = conn.wayland_state.borrow_mut();
+    let Some(drag) = state.internal_drag.as_mut() else {
+        return;
+    };
+    let Some(toplevel_drag) = drag.toplevel_drag.as_ref() else {
+        return;
+    };
+    let x = (offset.x as f64 / factor).round() as i32 - geometry_x;
+    let y = (offset.y as f64 / factor).round() as i32 - geometry_y;
+    log::trace!("attaching window {window_id} to internal drag at {x},{y}");
+    toplevel_drag.attach(window.xdg_toplevel(), x, y);
+    drag.attached_window.replace(window_id);
 }
 
 impl Dispatch<OrgKdeKwinBlur, GlobalData> for WaylandState {

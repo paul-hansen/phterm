@@ -22,6 +22,11 @@ use window::{CursorIcon, Image, MouseEvent, Point, Window, WindowOps};
 struct OsTabDrag {
     tab_id: TabId,
     source_window: MuxWindowId,
+    /// Set if the tab was moved into a new window of its own as soon as it
+    /// was pulled out, and the system is moving that window along with the
+    /// drag: the tab's index in source_window, to put it back if the drag
+    /// is cancelled
+    torn_off_from: Option<usize>,
 }
 
 thread_local! {
@@ -347,14 +352,21 @@ impl crate::TermWindow {
             Some(p) => p,
             None => return false,
         };
+        let attach_offset = self.torn_off_window_grab_point();
         if !window.start_internal_drag(preview, hotspot) {
             return false;
         }
+
+        // Where the system can carry a window along with the drag, give the
+        // tab its own window straight away, as browsers do, so that it can
+        // be put down wherever the pointer is released
+        let torn_off_from = self.tear_off_into_dragged_window(tab_id, attach_offset, &window);
 
         OS_TAB_DRAG.with(|d| {
             d.borrow_mut().replace(OsTabDrag {
                 tab_id,
                 source_window: self.mux_window_id,
+                torn_off_from,
             })
         });
 
@@ -367,6 +379,62 @@ impl crate::TermWindow {
         context.set_cursor(Some(CursorIcon::Default));
         context.invalidate();
         true
+    }
+
+    /// The point in a window holding only the dragged tab, in pixels, that
+    /// corresponds to where the pointer is holding the tab: the same point
+    /// in the first tab of the tab bar, so that the new window's tab ends up
+    /// under the pointer just as it was picked up.
+    fn torn_off_window_grab_point(&self) -> Option<Point> {
+        let drag = self.tab_drag.as_ref()?;
+        let first_tab = self
+            .ui_items
+            .iter()
+            .filter(|item| matches!(item.item_type, UIItemType::TabBar(TabBarItem::Tab { .. })))
+            .min_by_key(|item| item.x)?;
+        Some(Point::new(
+            first_tab.x as isize + drag.grab_offset,
+            first_tab.y as isize + drag.grab_offset_y,
+        ))
+    }
+
+    /// Move the dragged tab into a new window that the system moves along
+    /// with the drag. Returns the index the tab had in this window, or None
+    /// if it was left where it is, because it can't be moved or the system
+    /// can't carry a window with the drag; it will then be torn off when it
+    /// is dropped, if it is dropped outside of our windows.
+    fn tear_off_into_dragged_window(
+        &mut self,
+        tab_id: TabId,
+        grab_point: Option<Point>,
+        window: &Window,
+    ) -> Option<usize> {
+        let grab_point = grab_point?;
+        let mux = Mux::get();
+        let index = {
+            let mux_window = mux.get_window(self.mux_window_id)?;
+            if mux_window.count_tabs() < 2 {
+                return None;
+            }
+            mux_window.get_tab_idx_for_id(tab_id)?
+        };
+        if !can_move_between_windows(&mux.get_tab(tab_id)?) {
+            return None;
+        }
+        if !window.attach_next_window_to_internal_drag(grab_point) {
+            return None;
+        }
+        self.tear_off_tab(tab_id, None);
+        // It wasn't torn off if it's still here
+        let still_here = mux
+            .get_window(self.mux_window_id)
+            .map(|w| w.get_tab_idx_for_id(tab_id).is_some())
+            .unwrap_or(false);
+        if still_here {
+            None
+        } else {
+            Some(index)
+        }
     }
 
     /// Render an image of the pressed tab to show under the pointer while
@@ -515,6 +583,29 @@ impl crate::TermWindow {
         }
     }
 
+    /// When this window's tab bar is hidden (with hide_tab_bar_if_only_one_tab),
+    /// the index at which a tab dropped at `coords` would be added if the
+    /// drop is where the tab bar would be
+    fn hidden_tab_bar_drop_index(&self, coords: Point) -> Option<usize> {
+        if self.show_tab_bar || !self.config.use_fancy_tab_bar {
+            return None;
+        }
+        let tab_bar_height = self.tab_bar_pixel_height().unwrap_or(0.);
+        let border = self.get_os_border();
+        let y = coords.y as f32;
+        let in_strip = if self.config.tab_bar_at_bottom {
+            y >= self.dimensions.pixel_height as f32 - (tab_bar_height + border.bottom.get() as f32)
+        } else {
+            y <= border.top.get() as f32 + tab_bar_height
+        };
+        if !in_strip {
+            return None;
+        }
+        Mux::get()
+            .get_window(self.mux_window_id)
+            .map(|w| w.count_tabs())
+    }
+
     /// A system drag and drop moved over (or, with None, left) this window
     pub(super) fn tab_drag_over(&mut self, coords: Option<Point>, window: &Window) {
         if !OS_TAB_DRAG.with(|d| d.borrow().is_some()) {
@@ -537,6 +628,20 @@ impl crate::TermWindow {
         };
         let index = self.drop_index_at(coords);
 
+        if drag.torn_off_from.is_some() {
+            // The tab already has a window of its own, which the system has
+            // just put down here. Only dropping it onto a tab bar puts it
+            // into another window: anywhere else, it stays put.
+            let index = index.or_else(|| self.hidden_tab_bar_drop_index(coords));
+            if index.is_some() {
+                self.move_tab_into_window(drag.tab_id, index);
+                window.focus();
+            } else {
+                focus_window_holding_tab(drag.tab_id);
+            }
+            return;
+        }
+
         if drag.source_window == self.mux_window_id && index.is_none() {
             // Dropped onto its own window, but not onto the tab bar: as
             // with a drop outside of our windows, tear it off
@@ -551,13 +656,26 @@ impl crate::TermWindow {
     }
 
     /// The system drag and drop that this window started has ended
-    pub(super) fn tab_drag_ended(&mut self, dropped: bool, window: &Window) {
+    pub(super) fn tab_drag_ended(&mut self, dropped: bool, cancelled: bool, window: &Window) {
         self.tab_drag_over(None, window);
         let drag = match OS_TAB_DRAG.with(|d| d.borrow_mut().take()) {
             Some(drag) => drag,
             // Already handled by the window it was dropped on
             None => return,
         };
+        if let Some(index) = drag.torn_off_from {
+            if cancelled {
+                // Put it back where it came from, which closes the window
+                // that was made for it
+                self.move_tab_into_window(drag.tab_id, Some(index));
+            } else {
+                // Put down outside of our windows; it keeps its new window
+                focus_window_holding_tab(drag.tab_id);
+            }
+            self.invalidate_fancy_tab_bar();
+            window.invalidate();
+            return;
+        }
         if !dropped {
             // Dropped outside of all of our windows
             self.tear_off_tab(drag.tab_id, None);
@@ -689,6 +807,23 @@ impl crate::TermWindow {
         self.tab_strip.first_visible.set(first.max(0) as usize);
         self.invalidate_fancy_tab_bar();
         context.invalidate();
+    }
+}
+
+/// Focus the GUI window that holds `tab_id`
+fn focus_window_holding_tab(tab_id: TabId) {
+    let Some(mux_window_id) = Mux::get().window_containing_tab(tab_id) else {
+        return;
+    };
+    let Some(fe) = crate::frontend::try_front_end() else {
+        return;
+    };
+    if let Some(gui) = fe
+        .gui_windows()
+        .into_iter()
+        .find(|gui| gui.mux_window_id == mux_window_id)
+    {
+        gui.window.focus();
     }
 }
 

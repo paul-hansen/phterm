@@ -46,12 +46,23 @@ impl WaylandState {
         }
         let drag = self.internal_drag.take().unwrap();
         let dropped = finished || drag.dropped;
+        // Released over something that didn't take it, as opposed to the
+        // drag being called off without a drop
+        let cancelled = !dropped && !drag.drop_performed;
+        // Not attached to a window created after the drag ended
+        self.pending_drag_attach.take();
+        // Destroyed before the source, which it would otherwise outlive
+        if let Some(toplevel_drag) = drag.toplevel_drag {
+            toplevel_drag.destroy();
+        }
         drag.icon.destroy();
         source.destroy();
         let window_id = drag.window_id;
-        log::trace!("internal drag ended for window {window_id}, dropped={dropped}");
+        log::trace!(
+            "internal drag ended for window {window_id}, dropped={dropped} cancelled={cancelled}"
+        );
         WaylandConnection::with_window_inner(window_id, move |inner| {
-            inner.dispatch_event(WindowEvent::InternalDragEnded { dropped });
+            inner.dispatch_event(WindowEvent::InternalDragEnded { dropped, cancelled });
             Ok(())
         });
         true
@@ -311,8 +322,13 @@ impl DataSourceHandler for WaylandState {
         &mut self,
         _conn: &wayland_client::Connection,
         _qh: &wayland_client::QueueHandle<Self>,
-        _source: &wayland_client::protocol::wl_data_source::WlDataSource,
+        source: &wayland_client::protocol::wl_data_source::WlDataSource,
     ) {
+        if let Some(drag) = self.internal_drag.as_mut() {
+            if drag.source.inner() == source {
+                drag.drop_performed = true;
+            }
+        }
     }
 
     fn dnd_finished(

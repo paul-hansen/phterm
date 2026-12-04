@@ -1094,8 +1094,8 @@ impl TermWindow {
                 self.tab_dropped(coords, window);
                 Ok(true)
             }
-            WindowEvent::InternalDragEnded { dropped } => {
-                self.tab_drag_ended(dropped, window);
+            WindowEvent::InternalDragEnded { dropped, cancelled } => {
+                self.tab_drag_ended(dropped, cancelled, window);
                 Ok(true)
             }
         }

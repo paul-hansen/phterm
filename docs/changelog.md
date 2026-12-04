@@ -129,7 +129,10 @@ As features stabilize some brief notes about them will accumulate here.
       tab out of the tab bar shows a preview of it under the pointer, and it
       can be dropped onto another WezTerm window to move it there, or
       anywhere else to move it into a new window. On X11 and Windows,
-      dragging a tab out of the tab bar moves it into a new window. See
+      dragging a tab out of the tab bar moves it into a new window. On
+      Wayland compositors with `xdg-toplevel-drag` (eg: KDE Plasma 6.1+), a
+      tab pulled out of the tab bar gets its own window immediately, which
+      follows the pointer until it is put down, as in web browsers. See
       [enable_tab_drag_and_drop](config/lua/config/enable_tab_drag_and_drop.md).
     * Tabs all have the same width and shrink evenly as more are opened, down
       to [tab_min_width](config/lua/config/tab_min_width.md), after which the
