@@ -279,6 +279,53 @@ impl crate::TermWindow {
                     })
                     .border(BoxDimension::new(Dimension::Pixels(0.)))
                     .colors(bar_colors.clone()),
+                TabBarItem::NewTabButton if connected => {
+                    // Shaped like an inactive tab: as tall, with the same
+                    // rounded corners and gaps, and a background only
+                    // under the mouse, but square around the plus
+                    let glyph = (metrics.cell_size.height as f32 / 2.).round();
+                    let pad =
+                        tab_padding_v + ((metrics.cell_size.height as f32 - glyph) / 2.).floor();
+                    let clear = window::color::LinearRgba::TRANSPARENT;
+                    let hover_bg = new_tab_hover.bg_color.to_linear();
+                    Element::new(
+                        &font,
+                        ElementContent::Poly {
+                            line_width: metrics.underline_height.max(2),
+                            poly: SizedPoly {
+                                poly: PLUS_BUTTON,
+                                width: Dimension::Pixels(glyph),
+                                height: Dimension::Pixels(glyph),
+                            },
+                        },
+                    )
+                    .vertical_align(tab_vertical_alignment)
+                    .item_type(UIItemType::TabBar(item.item.clone()))
+                    .margin(BoxDimension {
+                        left: Dimension::Pixels(gap_left),
+                        right: Dimension::Pixels(gap_right),
+                        top: Dimension::Pixels(if is_bottom { tab_gap } else { tab_outer_gap }),
+                        bottom: Dimension::Pixels(if is_bottom { tab_outer_gap } else { tab_gap }),
+                    })
+                    .padding(BoxDimension::new(Dimension::Pixels(pad)))
+                    .border(BoxDimension::new(Dimension::Pixels(1.)))
+                    .border_corners(Some(Corners {
+                        top_left: rounded(TOP_LEFT_ROUNDED_CORNER),
+                        top_right: rounded(TOP_RIGHT_ROUNDED_CORNER),
+                        bottom_left: rounded(BOTTOM_LEFT_ROUNDED_CORNER),
+                        bottom_right: rounded(BOTTOM_RIGHT_ROUNDED_CORNER),
+                    }))
+                    .colors(ElementColors {
+                        border: BorderColor::new(clear),
+                        bg: clear.into(),
+                        text: new_tab.fg_color.to_linear().into(),
+                    })
+                    .hover_colors(Some(ElementColors {
+                        border: BorderColor::new(hover_bg),
+                        bg: hover_bg.into(),
+                        text: new_tab_hover.fg_color.to_linear().into(),
+                    }))
+                }
                 TabBarItem::NewTabButton => Element::new(
                     &font,
                     ElementContent::Poly {
@@ -968,17 +1015,38 @@ fn make_x_button(
     active: bool,
     float_right: bool,
 ) -> Element {
+    // A circle around the cross, like a browser's: the hover background
+    // fills it, and the 1px border, in the same color, rounds it off
+    let cell_height = metrics.cell_size.height as f32;
+    // Even, so that the circle's radius is a whole number of pixels and
+    // its four corners meet without a seam
+    let glyph = (cell_height * 0.2).round() * 2.;
+    let pad = (cell_height * 0.2).round();
+    let radius = Dimension::Pixels((glyph + 2. * pad + 2.) / 2.);
+    let corner = |poly| SizedPoly {
+        width: radius,
+        height: radius,
+        poly,
+    };
+    let clear = window::color::LinearRgba::TRANSPARENT;
     Element::new(
         &font,
         ElementContent::Poly {
             line_width: metrics.underline_height.max(2),
             poly: SizedPoly {
                 poly: X_BUTTON,
-                width: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
-                height: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
+                width: Dimension::Pixels(glyph),
+                height: Dimension::Pixels(glyph),
             },
         },
     )
+    .border(BoxDimension::new(Dimension::Pixels(1.)))
+    .border_corners(Some(Corners {
+        top_left: corner(TOP_LEFT_ROUNDED_CORNER),
+        top_right: corner(TOP_RIGHT_ROUNDED_CORNER),
+        bottom_left: corner(BOTTOM_LEFT_ROUNDED_CORNER),
+        bottom_right: corner(BOTTOM_RIGHT_ROUNDED_CORNER),
+    }))
     // Ensure that we draw our background over the
     // top of the rest of the tab contents
     .zindex(1)
@@ -990,13 +1058,13 @@ fn make_x_button(
     })
     .item_type(UIItemType::CloseTab(tab_idx))
     .colors(ElementColors {
-        border: BorderColor::default(),
+        border: BorderColor::new(clear),
         // When floating over the title it needs the tab's background to
         // hide the title beneath it; otherwise it has a transparent one
         bg: if float_right {
             InheritableColor::Inherited
         } else {
-            InheritableColor::Color(window::color::LinearRgba::TRANSPARENT)
+            InheritableColor::Color(clear)
         },
         text: InheritableColor::Inherited,
     })
@@ -1004,15 +1072,15 @@ fn make_x_button(
         let inactive_tab_hover = colors.inactive_tab_hover();
         let active_tab = colors.active_tab();
 
+        let bg = (if active {
+            inactive_tab_hover.bg_color
+        } else {
+            active_tab.bg_color
+        })
+        .to_linear();
         Some(ElementColors {
-            border: BorderColor::default(),
-            bg: (if active {
-                inactive_tab_hover.bg_color
-            } else {
-                active_tab.bg_color
-            })
-            .to_linear()
-            .into(),
+            border: BorderColor::new(bg),
+            bg: bg.into(),
             text: (if active {
                 inactive_tab_hover.fg_color
             } else {
@@ -1022,12 +1090,7 @@ fn make_x_button(
             .into(),
         })
     })
-    .padding(BoxDimension {
-        left: Dimension::Cells(0.25),
-        right: Dimension::Cells(0.25),
-        top: Dimension::Cells(0.25),
-        bottom: Dimension::Cells(0.25),
-    })
+    .padding(BoxDimension::new(Dimension::Pixels(pad)))
     .margin(BoxDimension {
         left: Dimension::Cells(0.5),
         right: Dimension::Cells(0.),
