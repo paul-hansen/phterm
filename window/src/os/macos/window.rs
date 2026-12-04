@@ -1423,7 +1423,10 @@ impl WindowInner {
                 view.inner
                     .borrow_mut()
                     .events
-                    .dispatch(WindowEvent::InternalDragEnded { dropped: false });
+                    .dispatch(WindowEvent::InternalDragEnded {
+                        dropped: false,
+                        cancelled: false,
+                    });
             }
         }
     }
@@ -3474,6 +3477,7 @@ impl WindowView {
             this,
             WindowEvent::InternalDragEnded {
                 dropped: operation != DRAG_OPERATION_NONE,
+                cancelled: false,
             },
         );
     }

@@ -354,6 +354,14 @@ impl WindowOps for Window {
         }
     }
 
+    fn attach_next_window_to_internal_drag(&self, offset: crate::Point) -> bool {
+        match self {
+            Self::X11(x) => x.attach_next_window_to_internal_drag(offset),
+            #[cfg(feature = "wayland")]
+            Self::Wayland(w) => w.attach_next_window_to_internal_drag(offset),
+        }
+    }
+
     fn maximize(&self) {
         match self {
             Self::X11(x) => x.maximize(),

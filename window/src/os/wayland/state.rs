@@ -34,6 +34,8 @@ use wayland_client::protocol::wl_keyboard::WlKeyboard;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::{delegate_dispatch, Connection, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+use wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1;
+use wayland_protocols::xdg::toplevel_drag::v1::client::xdg_toplevel_drag_v1::XdgToplevelDragV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager;
@@ -99,6 +101,12 @@ pub(super) struct WaylandState {
     pub(super) activation: Option<ActivationState>,
     /// The drag started by `start_internal_drag`, while it is in progress
     pub(super) internal_drag: Option<InternalDrag>,
+    /// None if the compositor can't move a window along with a drag
+    pub(super) toplevel_drag_manager: Option<XdgToplevelDragManagerV1>,
+    /// Set by `attach_next_window_to_internal_drag`: the point, in pixels,
+    /// of the next window created that is to be held under the pointer,
+    /// and the window that asked, whose scale it is in
+    pub(super) pending_drag_attach: Option<(crate::Point, usize)>,
 }
 
 /// A drag of application-private data, such as a tab, between our windows
@@ -111,6 +119,16 @@ pub(super) struct InternalDrag {
     pub _buffer: Buffer,
     /// Set when the drag is dropped onto one of our windows
     pub dropped: bool,
+    /// Set when the user drops the drag, wherever that is. A drag that
+    /// ends without this was cancelled (eg: with Escape).
+    pub drop_performed: bool,
+    /// Moves a window along with the drag, if the compositor supports it
+    pub toplevel_drag: Option<XdgToplevelDragV1>,
+    /// The window attached to toplevel_drag, if any
+    pub attached_window: Option<usize>,
+    /// Set once the preview has been hidden, which happens when an attached
+    /// window shows its first frame and takes its place
+    pub icon_hidden: bool,
 }
 
 impl WaylandState {
@@ -125,6 +143,8 @@ impl WaylandState {
         let kde_blur_manager: Option<OrgKdeKwinBlurManager> =
             globals.bind(qh, 1..=1, GlobalData).ok();
         let ext_background_effect_manager: Option<ExtBackgroundEffectManagerV1> =
+            globals.bind(qh, 1..=1, GlobalData).ok();
+        let toplevel_drag_manager: Option<XdgToplevelDragManagerV1> =
             globals.bind(qh, 1..=1, GlobalData).ok();
         let wayland_state = WaylandState {
             registry: RegistryState::new(globals),
@@ -163,6 +183,8 @@ impl WaylandState {
             ext_background_effect_can_blur: false,
             activation: ActivationState::bind(globals, qh).ok(),
             internal_drag: None,
+            toplevel_drag_manager,
+            pending_drag_attach: None,
         };
         Ok(wayland_state)
     }

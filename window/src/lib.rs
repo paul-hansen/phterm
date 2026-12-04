@@ -225,9 +225,12 @@ pub enum WindowEvent {
     /// Delivered to the window that started an internal drag when the drag
     /// ends. `dropped` is true if it was dropped onto one of our windows
     /// (which will have received `InternalDragDrop`), and false if it was
-    /// dropped anywhere else or cancelled.
+    /// dropped anywhere else or cancelled. `cancelled` is true if the drag
+    /// was called off without being dropped at all (eg: with Escape), on
+    /// systems that can tell the difference.
     InternalDragEnded {
         dropped: bool,
+        cancelled: bool,
     },
 
     AdviseModifiersLedStatus(Modifiers, KeyboardLedStatus),
@@ -366,6 +369,17 @@ pub trait WindowOps {
     /// Returns false, without starting a drag, if this system doesn't
     /// support it.
     fn start_internal_drag(&self, _preview: Image, _hotspot: Point) -> bool {
+        false
+    }
+
+    /// During an internal drag started by this window, have the system
+    /// move the next window that is created along with the drag, from the
+    /// moment it is shown until the drop, with its point `offset` (in
+    /// pixels, at this window's scale) held under the pointer. That window
+    /// then replaces the drag's preview. Call it before creating the window.
+    ///
+    /// Returns false if this system can't do that.
+    fn attach_next_window_to_internal_drag(&self, _offset: Point) -> bool {
         false
     }
 
