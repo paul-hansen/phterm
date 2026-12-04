@@ -1,9 +1,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use smithay_client_toolkit::compositor::SurfaceData;
-use smithay_client_toolkit::reexports::csd_frame::{DecorationsFrame, FrameClick};
+use smithay_client_toolkit::reexports::csd_frame::FrameClick;
 use smithay_client_toolkit::seat::pointer::{
     PointerData, PointerDataExt, PointerEvent, PointerEventKind, PointerHandler,
 };
@@ -22,7 +21,7 @@ use super::WaylandConnection;
 impl PointerHandler for WaylandState {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         _qh: &QueueHandle<Self>,
         pointer: &WlPointer,
         events: &[PointerEvent],
@@ -34,7 +33,9 @@ impl PointerHandler for WaylandState {
             .lock()
             .unwrap();
 
-        for evt in events {
+        // Events that were passed on to a window, rather than its frame
+        let mut passed_on = vec![];
+        for (idx, evt) in events.iter().enumerate() {
             if let PointerEventKind::Enter { .. } = &evt.kind {
                 let surface_id = evt.surface.id();
                 self.active_surface_id = RefCell::new(Some(surface_id.clone()));
@@ -43,6 +44,23 @@ impl PointerHandler for WaylandState {
             if let Some(serial) = event_serial(&evt) {
                 *self.last_serial.borrow_mut() = serial;
                 pstate.serial = serial;
+            }
+            if let Some((pending, events, consumed)) = self.frame_events_for_window(evt) {
+                let mut pending = pending.lock().unwrap();
+                let mut changed = false;
+                for evt in &events {
+                    changed |= pending.queue(evt);
+                }
+                if changed {
+                    WaylandConnection::with_window_inner(pending.window_id, move |inner| {
+                        inner.dispatch_pending_mouse();
+                        Ok(())
+                    });
+                }
+                if consumed {
+                    passed_on.push(idx);
+                    continue;
+                }
             }
             if let Some(pending) = self
                 .surface_to_pending
@@ -57,7 +75,14 @@ impl PointerHandler for WaylandState {
                 }
             }
         }
-        self.pointer_window_frame(pointer, events);
+        drop(pstate);
+        let events: Vec<PointerEvent> = events
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !passed_on.contains(idx))
+            .map(|(_, evt)| evt.clone())
+            .collect();
+        self.pointer_window_frame(conn, pointer, &events);
     }
 }
 
@@ -197,7 +222,77 @@ fn event_serial(event: &PointerEvent) -> Option<u32> {
 }
 
 impl WaylandState {
-    fn pointer_window_frame(&mut self, pointer: &WlPointer, events: &[PointerEvent]) {
+    /// After KWin resized a window by its border frame, it keeps sending
+    /// pointer events to the frame, as if the button that started it were
+    /// still held, until the next click; even once the pointer is over the
+    /// window. Such events are passed on to the window, as its own.
+    ///
+    /// Returns the window's pending mouse state, the events to queue on it,
+    /// and whether the frame should ignore `evt`.
+    fn frame_events_for_window(
+        &self,
+        evt: &PointerEvent,
+    ) -> Option<(Arc<Mutex<PendingMouse>>, Vec<PointerEvent>, bool)> {
+        let parent = evt.surface.data::<SurfaceData>()?.parent_surface()?;
+        let window_id = SurfaceUserData::try_from_wl(parent)?.window_id;
+        let pending = Arc::clone(self.surface_to_pending.get(&parent.id())?);
+        let windows = self.windows.borrow();
+        let mut inner = windows.get(&window_id)?.try_borrow_mut().ok()?;
+
+        let as_window = |kind| PointerEvent {
+            surface: parent.clone(),
+            position: evt.position,
+            kind,
+        };
+
+        if let PointerEventKind::Leave { serial } = evt.kind {
+            if !std::mem::take(&mut inner.pointer_from_frame) {
+                return None;
+            }
+            return Some((
+                pending,
+                vec![as_window(PointerEventKind::Leave { serial })],
+                false,
+            ));
+        }
+
+        let (x, y) =
+            inner
+                .window_frame
+                .window_coords(&evt.surface.id(), evt.position.0, evt.position.1)?;
+        if !inner.contains_surface_point(x, y) {
+            if !std::mem::take(&mut inner.pointer_from_frame) {
+                return None;
+            }
+            // Back over the frame
+            let leave = as_window(PointerEventKind::Leave { serial: 0 });
+            return Some((pending, vec![leave], false));
+        }
+
+        let mut events = vec![];
+        if !inner.pointer_from_frame {
+            inner.pointer_from_frame = true;
+            inner.window_frame.click_point_left();
+            events.push(as_window(PointerEventKind::Enter { serial: 0 }));
+        }
+        let kind = match &evt.kind {
+            PointerEventKind::Enter { .. } => PointerEventKind::Motion { time: 0 },
+            kind => kind.clone(),
+        };
+        events.push(PointerEvent {
+            surface: parent.clone(),
+            position: (x, y),
+            kind,
+        });
+        Some((pending, events, true))
+    }
+
+    fn pointer_window_frame(
+        &mut self,
+        conn: &Connection,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
         let windows = self.windows.borrow();
 
         for evt in events {
@@ -216,24 +311,18 @@ impl WaylandState {
                 let mut inner = windows.get(&wid).unwrap().borrow_mut();
 
                 match evt.kind {
-                    PointerEventKind::Enter { .. } => {
-                        inner.window_frame.click_point_moved(
-                            Duration::ZERO,
-                            &evt.surface.id(),
-                            x,
-                            y,
-                        );
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        let cursor = inner
+                            .window_frame
+                            .click_point_moved(&evt.surface.id(), x, y);
+                        if let (Some(cursor), Some(themed)) = (cursor, self.pointer.as_ref()) {
+                            if let Err(err) = themed.set_cursor(conn, cursor) {
+                                log::error!("set_cursor: {err}");
+                            }
+                        }
                     }
                     PointerEventKind::Leave { .. } => {
                         inner.window_frame.click_point_left();
-                    }
-                    PointerEventKind::Motion { .. } => {
-                        inner.window_frame.click_point_moved(
-                            Duration::ZERO,
-                            &evt.surface.id(),
-                            x,
-                            y,
-                        );
                     }
                     PointerEventKind::Press { button, serial, .. }
                     | PointerEventKind::Release { button, serial, .. } => {
@@ -247,9 +336,7 @@ impl WaylandState {
                             0x111 => FrameClick::Alternate,
                             _ => continue,
                         };
-                        if let Some(action) =
-                            inner.window_frame.on_click(Duration::ZERO, click, pressed)
-                        {
+                        if let Some(action) = inner.window_frame.on_click(click, pressed) {
                             inner.frame_action(pointer, serial, action);
                         }
                     }
