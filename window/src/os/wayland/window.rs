@@ -25,11 +25,14 @@ use smithay_client_toolkit::compositor::{CompositorHandler, SurfaceData, Surface
 use smithay_client_toolkit::data_device_manager::ReadPipe;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::reexports::csd_frame::{
-    DecorationsFrame, FrameAction, ResizeEdge, WindowState as SCTKWindowState,
+    DecorationsFrame, FrameAction, FrameClick, ResizeEdge, WindowManagerCapabilities,
+    WindowState as SCTKWindowState,
 };
 use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge as XdgResizeEdge;
 use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::shell::xdg::fallback_frame::FallbackFrame;
+
+use super::border_frame::BorderFrame;
 use smithay_client_toolkit::shell::xdg::window::{
     DecorationMode, Window as XdgWindow, WindowConfigure, WindowDecorations as Decorations,
     WindowHandler,
@@ -268,16 +271,31 @@ impl WaylandWindow {
         };
         window.request_decoration_mode(decor_mode);
 
+        // Without a title bar, but resizable, the window has a border like
+        // Breeze's, as nothing else would draw one to resize it by
+        let border_only = uses_border_frame(&config);
         let mut window_frame = {
             let wayland_state = &conn.wayland_state.borrow();
             let shm = &wayland_state.shm;
             let subcompositor = wayland_state.subcompositor.clone();
-            FallbackFrame::new(&window, shm, subcompositor, qh.clone())
-                .expect("failed to create csd frame")
+            if border_only {
+                WindowFrame::Border(BorderFrame::new(
+                    window.wl_surface(),
+                    shm,
+                    &wayland_state.compositor,
+                    &subcompositor,
+                    &qh,
+                )?)
+            } else {
+                WindowFrame::Fallback(
+                    FallbackFrame::new(&window, shm, subcompositor, qh.clone())
+                        .expect("failed to create csd frame"),
+                )
+            }
         };
         let hidden = match decor_mode {
             Some(DecorationMode::Client) => false,
-            _ => true,
+            _ => !border_only,
         };
         window_frame.set_hidden(hidden);
         if !hidden {
@@ -329,6 +347,7 @@ impl WaylandWindow {
             key_repeat: None,
             pending_event,
             pending_mouse,
+            pointer_from_frame: false,
 
             pending_first_configure: Some(pending_first_configure),
             frame_callback: None,
@@ -628,7 +647,7 @@ pub struct WaylandWindowInner {
     window_id: usize,
     surface_factor: f64,
     window: Option<XdgWindow>,
-    pub(super) window_frame: FallbackFrame<WaylandState>,
+    pub(super) window_frame: WindowFrame,
     dimensions: Dimensions,
     resize_increments: Option<ResizeIncrement>,
     window_state: WindowState,
@@ -641,6 +660,9 @@ pub struct WaylandWindowInner {
     pub(super) key_repeat: Option<(u32, Arc<Mutex<KeyRepeatState>>)>,
     pub(super) pending_event: Arc<Mutex<PendingEvent>>,
     pub(super) pending_mouse: Arc<Mutex<PendingMouse>>,
+    /// Set while pointer events that the compositor sends to the frame
+    /// are passed on to the window, as the pointer is over the window
+    pub(super) pointer_from_frame: bool,
     pending_first_configure: Option<async_channel::Sender<()>>,
     frame_callback: Option<WlCallback>,
     invalidated: bool,
@@ -760,6 +782,13 @@ impl WaylandWindowInner {
 
     fn pixels_to_surface(&self, pixels: i32) -> i32 {
         self.dimensions.pixels_to_surface(pixels)
+    }
+
+    /// Whether the point `x`,`y`, in surface coordinates, is in the window
+    pub(super) fn contains_surface_point(&self, x: f64, y: f64) -> bool {
+        let width = self.pixels_to_surface(self.dimensions.pixel_width as i32) as f64;
+        let height = self.pixels_to_surface(self.dimensions.pixel_height as i32) as f64;
+        x >= 0. && y >= 0. && x < width && y < height
     }
 
     pub(super) fn dispatch_dropped_files(&mut self, paths: Vec<PathBuf>) {
@@ -1035,6 +1064,7 @@ impl WaylandWindowInner {
                 // Do this early because this affects surface_to_pixels/pixels_to_surface
                 self.dimensions.dpi = dpi;
 
+                self.window_frame.set_scale(factor as i32);
                 let mut pixel_width = self.surface_to_pixels(w.try_into().unwrap());
                 let mut pixel_height = self.surface_to_pixels(h.try_into().unwrap());
 
@@ -1941,4 +1971,134 @@ impl HasWindowHandle for WaylandWindow {
         let handle = inner.window_handle()?;
         unsafe { Ok(WindowHandle::borrow_raw(handle.as_raw())) }
     }
+}
+
+/// The frame drawn around a window by the client
+pub(super) enum WindowFrame {
+    /// A title bar and borders, for windows that ask for a title bar but
+    /// that the compositor won't decorate
+    Fallback(FallbackFrame<WaylandState>),
+    /// Only a border, for windows without a title bar
+    Border(BorderFrame),
+}
+
+impl WindowFrame {
+    fn set_hidden(&mut self, hidden: bool) {
+        if let Self::Fallback(frame) = self {
+            frame.set_hidden(hidden);
+        }
+    }
+
+    fn is_hidden(&self) -> bool {
+        match self {
+            Self::Fallback(frame) => frame.is_hidden(),
+            Self::Border(_) => false,
+        }
+    }
+
+    fn set_scale(&mut self, scale: i32) {
+        if let Self::Border(frame) = self {
+            frame.set_scale(scale);
+        }
+    }
+
+    fn resize(&mut self, width: NonZeroU32, height: NonZeroU32) {
+        match self {
+            Self::Fallback(frame) => frame.resize(width, height),
+            Self::Border(frame) => frame.resize(width, height),
+        }
+    }
+
+    /// Where the window's content is, relative to the window geometry
+    fn location(&self) -> (i32, i32) {
+        match self {
+            Self::Fallback(frame) => frame.location(),
+            // The border is outside the window geometry, like a shadow
+            Self::Border(_) => (0, 0),
+        }
+    }
+
+    fn update_state(&mut self, state: SCTKWindowState) {
+        match self {
+            Self::Fallback(frame) => frame.update_state(state),
+            Self::Border(frame) => frame.update_state(state),
+        }
+    }
+
+    fn update_wm_capabilities(&mut self, capabilities: WindowManagerCapabilities) {
+        if let Self::Fallback(frame) = self {
+            frame.update_wm_capabilities(capabilities);
+        }
+    }
+
+    fn set_resizable(&mut self, resizable: bool) {
+        match self {
+            Self::Fallback(frame) => frame.set_resizable(resizable),
+            Self::Border(frame) => frame.set_resizable(resizable),
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        match self {
+            Self::Fallback(frame) => frame.is_dirty(),
+            Self::Border(frame) => frame.is_dirty(),
+        }
+    }
+
+    fn draw(&mut self) {
+        match self {
+            Self::Fallback(frame) => {
+                frame.draw();
+            }
+            Self::Border(frame) => frame.draw(),
+        }
+    }
+
+    pub(super) fn click_point_moved(
+        &mut self,
+        surface_id: &wayland_client::backend::ObjectId,
+        x: f64,
+        y: f64,
+    ) -> Option<CursorIcon> {
+        match self {
+            Self::Fallback(frame) => frame.click_point_moved(Duration::ZERO, surface_id, x, y),
+            Self::Border(frame) => frame.click_point_moved(surface_id, x, y),
+        }
+    }
+
+    /// The point `x`,`y` on the frame surface `surface_id`, relative to
+    /// the window, if the surface is part of a border frame
+    pub(super) fn window_coords(
+        &self,
+        surface_id: &wayland_client::backend::ObjectId,
+        x: f64,
+        y: f64,
+    ) -> Option<(f64, f64)> {
+        match self {
+            Self::Fallback(_) => None,
+            Self::Border(frame) => frame.window_coords(surface_id, x, y),
+        }
+    }
+
+    pub(super) fn click_point_left(&mut self) {
+        match self {
+            Self::Fallback(frame) => frame.click_point_left(),
+            Self::Border(frame) => frame.click_point_left(),
+        }
+    }
+
+    pub(super) fn on_click(&mut self, click: FrameClick, pressed: bool) -> Option<FrameAction> {
+        match self {
+            Self::Fallback(frame) => frame.on_click(Duration::ZERO, click, pressed),
+            Self::Border(frame) => frame.on_click(click, pressed),
+        }
+    }
+}
+
+/// Whether windows get a border frame: with `RESIZE` but no `TITLE`, as
+/// neither the compositor nor the fallback frame draws anything then
+fn uses_border_frame(config: &ConfigHandle) -> bool {
+    let decorations = config.window_decorations;
+    decorations.contains(WindowDecorations::RESIZE)
+        && !decorations.contains(WindowDecorations::TITLE)
 }

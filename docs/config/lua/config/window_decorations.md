@@ -52,6 +52,11 @@ The value is a set of flags:
 
 On X11 and Wayland, the windowing system may override the window decorations.
 
+{{since('nightly', inline=True)}} On Wayland, the compositor only draws a
+title bar and border together, so when `RESIZE` is set without `TITLE`,
+WezTerm draws the border itself: a thin outline and a soft shadow around the
+window, which can be dragged to resize it.
+
 When the titlebar is disabled you can drag the window using the tab bar if it
 is enabled, or by holding down `SUPER` and dragging the window (on Windows:
 CTRL-SHIFT and drag the window).  You can map this dragging function for

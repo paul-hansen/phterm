@@ -247,6 +247,11 @@ As features stabilize some brief notes about them will accumulate here.
   `kitten icat --unicode-placeholder`.
 
 #### Fixed
+* Wayland: windows with `RESIZE` but not `TITLE` in `window_decorations`,
+  such as `"INTEGRATED_BUTTONS|RESIZE"`, couldn't be resized, as they had
+  neither a server side decoration nor WezTerm's own window frame. They now
+  have a border like KDE Plasma's Breeze, a thin outline and a soft shadow
+  around the window, that resizes them.
 * Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the
   alternate screen for panes in a `wezterm connect` domain, because the client
   always reported the alternate screen as inactive. The server now advises the
