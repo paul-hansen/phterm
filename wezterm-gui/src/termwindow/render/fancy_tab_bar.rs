@@ -646,6 +646,7 @@ impl crate::TermWindow {
                     self.window_state.contains(window::WindowState::MAXIMIZED),
                     &font,
                     &metrics,
+                    tab_bar_height,
                     &self.config,
                 ),
             }

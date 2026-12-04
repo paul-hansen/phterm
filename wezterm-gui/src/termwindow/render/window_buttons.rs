@@ -214,11 +214,113 @@ mod gnome {
     }
 }
 
+/// Like the Breeze window decoration of KDE Plasma: bare glyphs, chevrons
+/// for minimize and maximize, that get a round background on hover
+mod kde {
+    use super::*;
+
+    pub const CLOSE: &[Poly] = &[Poly {
+        path: &[
+            PolyCommand::MoveTo(BlockCoord::Frac(1, 10), BlockCoord::Frac(1, 10)),
+            PolyCommand::LineTo(BlockCoord::Frac(9, 10), BlockCoord::Frac(9, 10)),
+            PolyCommand::MoveTo(BlockCoord::Frac(9, 10), BlockCoord::Frac(1, 10)),
+            PolyCommand::LineTo(BlockCoord::Frac(1, 10), BlockCoord::Frac(9, 10)),
+        ],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    }];
+
+    /// A chevron pointing down
+    pub const HIDE: &[Poly] = &[Poly {
+        path: &[
+            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Frac(1, 4)),
+            PolyCommand::LineTo(BlockCoord::Frac(1, 2), BlockCoord::Frac(3, 4)),
+            PolyCommand::LineTo(BlockCoord::One, BlockCoord::Frac(1, 4)),
+        ],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    }];
+
+    /// A chevron pointing up
+    pub const MAXIMIZE: &[Poly] = &[Poly {
+        path: &[
+            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Frac(3, 4)),
+            PolyCommand::LineTo(BlockCoord::Frac(1, 2), BlockCoord::Frac(1, 4)),
+            PolyCommand::LineTo(BlockCoord::One, BlockCoord::Frac(3, 4)),
+        ],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    }];
+
+    /// A diamond
+    pub const RESTORE: &[Poly] = &[Poly {
+        path: &[
+            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Frac(1, 2)),
+            PolyCommand::LineTo(BlockCoord::Frac(1, 2), BlockCoord::Zero),
+            PolyCommand::LineTo(BlockCoord::One, BlockCoord::Frac(1, 2)),
+            PolyCommand::LineTo(BlockCoord::Frac(1, 2), BlockCoord::One),
+            PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::Frac(1, 2)),
+        ],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    }];
+
+    /// The size of a button's glyph, in pixels, in proportion to the
+    /// title font. The button itself is twice that, and round.
+    pub fn glyph_size(metrics: &RenderMetrics) -> f32 {
+        ((metrics.cell_size.height as f32 * 0.18).round() * 2.).max(6.)
+    }
+
+    pub fn sized_poly(poly: &'static [Poly], metrics: &RenderMetrics) -> SizedPoly {
+        let size = Dimension::Pixels(glyph_size(metrics));
+        SizedPoly {
+            poly,
+            width: size,
+            height: size,
+        }
+    }
+
+    pub fn window_button_colors(
+        background_lightness: f64,
+        foreground: config::IntegratedTitleButtonColor,
+        window_button: IntegratedTitleButton,
+    ) -> WindowButtonColors {
+        let foreground = auto_button_color(background_lightness, foreground);
+        let clear = LinearRgba::TRANSPARENT;
+        // The border is drawn in the same color as the background, as it
+        // also colors the rounded corners
+        let hover_bg = if window_button == IntegratedTitleButton::Close {
+            // Breeze's "negative" red
+            config::RgbaColor::from(config::RgbColor::new_8bpc(0xda, 0x44, 0x53)).to_linear()
+        } else {
+            foreground.mul_alpha(0.2)
+        };
+        let hover_fg = if window_button == IntegratedTitleButton::Close {
+            LinearRgba(1.0, 1.0, 1.0, 1.0)
+        } else {
+            foreground
+        };
+        WindowButtonColors {
+            colors: ElementColors {
+                border: BorderColor::new(clear),
+                bg: clear.into(),
+                text: foreground.into(),
+            },
+            hover_colors: ElementColors {
+                border: BorderColor::new(hover_bg),
+                bg: hover_bg.into(),
+                text: hover_fg.into(),
+            },
+        }
+    }
+}
+
 pub fn window_button_element(
     window_button: IntegratedTitleButton,
     is_maximized: bool,
     font: &Rc<LoadedFont>,
     metrics: &RenderMetrics,
+    tab_bar_height: f32,
     config: &ConfigHandle,
 ) -> Element {
     let style = config.integrated_title_button_style;
@@ -235,6 +337,10 @@ pub fn window_button_element(
             }
             Style::Gnome => {
                 use self::gnome::{CLOSE, HIDE, MAXIMIZE, RESTORE};
+                (CLOSE, HIDE, MAXIMIZE, RESTORE)
+            }
+            Style::Kde => {
+                use self::kde::{CLOSE, HIDE, MAXIMIZE, RESTORE};
                 (CLOSE, HIDE, MAXIMIZE, RESTORE)
             }
             Style::MacOsNative => unreachable!(),
@@ -254,6 +360,7 @@ pub fn window_button_element(
         match style {
             Style::Windows => self::windows::sized_poly(poly),
             Style::Gnome => self::gnome::sized_poly(poly),
+            Style::Kde => self::kde::sized_poly(poly, metrics),
             Style::MacOsNative => unreachable!(),
         }
     };
@@ -326,6 +433,36 @@ pub fn window_button_element(
                     bottom: dim,
                 })
         }
+        Style::Kde => {
+            let glyph = self::kde::glyph_size(metrics);
+            let button = glyph * 2.;
+            let radius = Dimension::Pixels(glyph);
+            let corner = |poly| SizedPoly {
+                width: radius,
+                height: radius,
+                poly,
+            };
+            let spacing = Dimension::Pixels((glyph * 0.3).round());
+            // Centered in the tab bar, as Breeze centers its buttons in
+            // the titlebar
+            let above = ((tab_bar_height - button) / 2.).floor().max(0.);
+            element
+                .zindex(1)
+                .vertical_align(VerticalAlign::Top)
+                .padding(BoxDimension::new(Dimension::Pixels(glyph / 2.)))
+                .border_corners(Some(Corners {
+                    top_left: corner(TOP_LEFT_ROUNDED_CORNER),
+                    top_right: corner(TOP_RIGHT_ROUNDED_CORNER),
+                    bottom_left: corner(BOTTOM_LEFT_ROUNDED_CORNER),
+                    bottom_right: corner(BOTTOM_RIGHT_ROUNDED_CORNER),
+                }))
+                .margin(BoxDimension {
+                    left: spacing,
+                    right: spacing,
+                    top: Dimension::Pixels(above),
+                    bottom: Dimension::Pixels(0.),
+                })
+        }
         Style::MacOsNative => unreachable!(),
     };
 
@@ -339,6 +476,7 @@ pub fn window_button_element(
     let window_button_colors_fn = match style {
         Style::Windows => self::windows::window_button_colors,
         Style::Gnome => self::gnome::window_button_colors,
+        Style::Kde => self::kde::window_button_colors,
         Style::MacOsNative => unreachable!(),
     };
 
