@@ -1504,7 +1504,7 @@ impl WindowInner {
         if session.is_null() {
             return false;
         }
-        let () = msg_send![session, setAnimatesToStartingPositionOnCancelOrFail: NO];
+        let () = msg_send![session, setAnimatesToStartingPositionsOnCancelOrFail: NO];
         true
     }
 
