@@ -541,6 +541,12 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub enable_tab_drag_and_drop: bool,
 
+    /// How long, in milliseconds, the fancy tab bar takes to animate
+    /// tabs opening, closing, moving and being activated. 0 turns the
+    /// animations off.
+    #[dynamic(default = "default_tab_animation_duration_ms")]
+    pub tab_animation_duration_ms: u64,
+
     /// If true, hide the tab bar if the window only has a single tab.
     #[dynamic(default)]
     pub hide_tab_bar_if_only_one_tab: bool,
@@ -1915,6 +1921,10 @@ fn default_word_boundary() -> String {
 
 fn default_enq_answerback() -> String {
     "".to_string()
+}
+
+fn default_tab_animation_duration_ms() -> u64 {
+    180
 }
 
 fn default_tab_max_width() -> usize {

@@ -149,6 +149,9 @@ As features stabilize some brief notes about them will accumulate here.
       only get a background under the mouse. Unless configured, the tab bar's
       colors are now derived from the color scheme. See
       [connect_active_tab_to_pane](config/lua/config/connect_active_tab_to_pane.md).
+    * Tabs are animated as they open, close, move and are activated, and
+      their hover highlights fade in and out. See
+      [tab_animation_duration_ms](config/lua/config/tab_animation_duration_ms.md).
     * Double clicking or middle clicking an empty part of the tab bar opens a
       new tab. Double clicking still maximizes the window when the tab bar is
       the titlebar (`window_decorations = "INTEGRATED_BUTTONS|RESIZE"`).

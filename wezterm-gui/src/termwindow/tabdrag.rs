@@ -251,16 +251,7 @@ impl crate::TermWindow {
             None => return,
         };
 
-        let tabs: Vec<(usize, f32, f32)> = self
-            .ui_items
-            .iter()
-            .filter_map(|item| match item.item_type {
-                UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }) => {
-                    Some((tab_idx, item.x as f32, item.width as f32))
-                }
-                _ => None,
-            })
-            .collect();
+        let tabs = self.tab_slots();
 
         let width = match tabs.iter().find(|(idx, _, _)| *idx == cur) {
             Some((_, _, w)) => *w,
@@ -297,6 +288,25 @@ impl crate::TermWindow {
                 drag.awaiting_layout = true;
             }
         }
+    }
+
+    /// Where the tabs are laid out in the tab bar: (index, left, width)
+    fn tab_slots(&self) -> Vec<(usize, f32, f32)> {
+        if self.config.use_fancy_tab_bar {
+            // Where the layout put them, rather than where they are shown:
+            // a neighbor that is still sliding out of the way of a dragged
+            // tab mustn't be swapped straight back
+            return self.tab_anim.borrow().slots.clone();
+        }
+        self.ui_items
+            .iter()
+            .filter_map(|item| match item.item_type {
+                UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }) => {
+                    Some((tab_idx, item.x as f32, item.width as f32))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Move a tab of this window into a new window of its own
@@ -565,14 +575,9 @@ impl crate::TermWindow {
         }
 
         let mut tabs: Vec<(usize, f32)> = self
-            .ui_items
-            .iter()
-            .filter_map(|item| match item.item_type {
-                UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }) => {
-                    Some((tab_idx, item.x as f32 + item.width as f32 / 2.))
-                }
-                _ => None,
-            })
+            .tab_slots()
+            .into_iter()
+            .map(|(tab_idx, x, width)| (tab_idx, x + width / 2.))
             .collect();
         tabs.sort_by_key(|(idx, _)| *idx);
 
@@ -760,10 +765,9 @@ impl crate::TermWindow {
         if !self.config.use_fancy_tab_bar || !self.config.fixed_width_tabs {
             return;
         }
-        let width = self.ui_items.iter().find_map(|item| match item.item_type {
-            UIItemType::TabBar(TabBarItem::Tab { .. }) => Some(item.width as f32),
-            _ => None,
-        });
+        // The width the tabs are shown at, which a tab that is opening or
+        // closing doesn't have
+        let width = self.tab_anim.borrow().tab_width;
         if let Some(width) = width {
             self.tab_strip.width_lock.replace(width);
         }

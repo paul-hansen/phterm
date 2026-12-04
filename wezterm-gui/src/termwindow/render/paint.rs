@@ -118,7 +118,10 @@ impl crate::TermWindow {
         // If self.has_animation is some, then the last render detected
         // image attachments with multiple frames, so we also need to
         // invalidate the viewport when the next frame is due
-        if self.focused.is_some() {
+        // Tab bar animations play out in unfocused windows too: they're
+        // short, and a tab can be closed or moved without focusing its
+        // window
+        if self.focused.is_some() || self.tab_anim.borrow().is_busy() {
             if let Some(next_due) = *self.has_animation.borrow() {
                 let prior = self.scheduled_animation.borrow_mut().take();
                 match prior {

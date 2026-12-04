@@ -2,6 +2,7 @@ use crate::termwindow::{PaneInformation, TabInformation, UIItem, UIItemType};
 use config::{ConfigHandle, TabBarColors};
 use finl_unicode::grapheme_clusters::Graphemes;
 use mlua::FromLua;
+use mux::tab::TabId;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use termwiz::cell::{unicode_column_width, Cell, CellAttributes};
@@ -44,6 +45,8 @@ pub enum TabBarItem {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabEntry {
     pub item: TabBarItem,
+    /// For a tab, the id of the mux tab that it shows
+    pub tab_id: Option<TabId>,
     pub title: Line,
     x: usize,
     width: usize,
@@ -316,6 +319,7 @@ impl TabBarState {
             line: Line::with_width(1, SEQ_ZERO),
             items: vec![TabEntry {
                 item: TabBarItem::None,
+                tab_id: None,
                 title: Line::from_text(" ", &CellAttributes::blank(), 1, None),
                 x: 1,
                 width: 1,
@@ -414,6 +418,7 @@ impl TabBarState {
             let width = title.len();
             items.push(TabEntry {
                 item: TabBarItem::WindowButton(*button),
+                tab_id: None,
                 title: title.to_owned(),
                 x: *x,
                 width,
@@ -542,6 +547,7 @@ impl TabBarState {
         if left_status_line.len() > 0 {
             items.push(TabEntry {
                 item: TabBarItem::LeftStatus,
+                tab_id: None,
                 title: left_status_line.clone(),
                 x,
                 width: left_status_line.len(),
@@ -597,6 +603,7 @@ impl TabBarState {
 
             items.push(TabEntry {
                 item: TabBarItem::Tab { tab_idx, active },
+                tab_id: Some(tab_info[tab_idx].tab_id),
                 title,
                 x: tab_start_idx,
                 width,
@@ -619,6 +626,7 @@ impl TabBarState {
 
             items.push(TabEntry {
                 item: TabBarItem::NewTabButton,
+                tab_id: None,
                 title: new_tab_button.clone(),
                 x: button_start,
                 width,
@@ -681,6 +689,7 @@ impl TabBarState {
         let mut right_status_line = parse_status_text(right_status, black_cell.attrs().clone());
         items.push(TabEntry {
             item: TabBarItem::RightStatus,
+            tab_id: None,
             title: right_status_line.clone(),
             x,
             width: status_space_available,

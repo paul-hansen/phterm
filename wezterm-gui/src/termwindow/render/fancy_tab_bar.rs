@@ -6,12 +6,16 @@ use crate::termwindow::render::corners::*;
 use crate::termwindow::render::window_buttons::{
     window_button_element, window_buttons_edge_padding,
 };
+use crate::termwindow::tabanim::{Slot, TabLook};
 use crate::termwindow::{UIItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
 use config::{Dimension, DimensionContext, TabBarColors};
+use mux::tab::TabId;
+use std::collections::HashMap;
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
+use window::color::LinearRgba;
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
 const X_BUTTON: &[Poly] = &[
@@ -786,6 +790,40 @@ impl crate::TermWindow {
         let active_tab = tab_entries
             .iter()
             .position(|item| matches!(item.item, TabBarItem::Tab { active: true, .. }));
+
+        // Animate the tabs from how they were shown in the last frame
+        let mut anim = self.tab_anim.borrow_mut();
+        anim.begin(
+            self.tab_animation_duration(),
+            (self.dimensions.pixel_width, metrics.cell_size.width),
+        );
+        let dragged_id = self
+            .tab_drag
+            .as_ref()
+            .filter(|drag| drag.started)
+            .map(|drag| drag.tab_id);
+        let id_of_idx: HashMap<usize, TabId> = tab_entries
+            .iter()
+            .filter_map(|item| match (item.item, item.tab_id) {
+                (TabBarItem::Tab { tab_idx, .. }, Some(id)) => Some((tab_idx, id)),
+                _ => None,
+            })
+            .collect();
+        let active_id = active_tab.and_then(|idx| tab_entries[idx].tab_id);
+        // Nothing gets a hover highlight while a tab is dragged over it
+        let hovered_id = match dragged_id {
+            Some(_) => None,
+            None => self
+                .tab_strip
+                .hovered_tab
+                .and_then(|idx| id_of_idx.get(&idx).copied()),
+        };
+        anim.update_tabs(&tab_entries, active_id, hovered_id);
+        let animating = anim.enabled();
+        // With connect_active_tab_to_pane, while the active tab's shape
+        // slides over from the previous active tab, it is painted by
+        // paint_tab_bar_around_active_tab rather than by the tab itself
+        let bubble_moving = connected && anim.bubble_moving();
         let show_close = self.config.show_close_tab_button_in_tabs;
         let close_width = if show_close {
             measure(&make_x_button(&font, &metrics, &colors, 0, false, false))?
@@ -852,6 +890,8 @@ impl crate::TermWindow {
                 // whole slot
                 tab_width = tab_width.min(lock);
             }
+            // Ease into a new width as tabs open and close
+            tab_width = anim.tab_width(tab_width);
             // Whole pixels, so that every tab comes out the same width
             tab_width = tab_width.floor();
         }
@@ -873,35 +913,144 @@ impl crate::TermWindow {
                 first_visible > 0,
             ));
         }
-        for item in tab_entries.iter().skip(first_visible).take(num_visible) {
+        let visible: Vec<&TabEntry> = tab_entries
+            .iter()
+            .skip(first_visible)
+            .take(num_visible)
+            .copied()
+            .collect();
+        let visible_ids: Vec<TabId> = visible
+            .iter()
+            .map(|item| item.tab_id.unwrap_or(TabId::MAX))
+            .collect();
+        let mut shown_order = vec![];
+        for slot in anim.order(&visible_ids) {
+            // A tab that has closed is shown shrinking away, as a ghost
+            // that can't be interacted with, and in the inactive style
+            let (item, look, ghost_width) = match slot {
+                Slot::Live(idx) => {
+                    let item = visible[idx].clone();
+                    let look = match item.tab_id {
+                        Some(id) => anim.look(id),
+                        None => TabLook {
+                            active: match item.item {
+                                TabBarItem::Tab { active: true, .. } => 1.,
+                                _ => 0.,
+                            },
+                            ..TabLook::STILL
+                        },
+                    };
+                    (item, look, None)
+                }
+                Slot::Ghost(idx) => {
+                    let ghost = &anim.ghosts[idx];
+                    let mut item = ghost.entry.clone();
+                    item.item = TabBarItem::Tab {
+                        tab_idx: usize::MAX,
+                        active: false,
+                    };
+                    let width = ghost.width;
+                    (item, anim.ghost_look(idx), Some(width))
+                }
+            };
+            shown_order.push(item.tab_id.unwrap_or(TabId::MAX));
+            let ghost = ghost_width.is_some();
             let (tab_idx, active) = match item.item {
                 TabBarItem::Tab { tab_idx, active } => (tab_idx, active),
                 _ => unreachable!(),
             };
-            if drop_index == Some(tab_idx) {
+            if !ghost && drop_index == Some(tab_idx) {
                 left_eles.push(drop_marker_element(&font, &colors, tab_vertical_alignment));
             }
-            let mut elem = item_to_elem(item);
-            let kids = match elem.content {
+            let mut elem = item_to_elem(&item);
+            if animating {
+                // Blend the colors of the active and inactive styles, and
+                // of the inactive style with and without the mouse over it,
+                // rather than switching between them
+                let mut other = item.clone();
+                other.item = TabBarItem::Tab {
+                    tab_idx,
+                    active: !active,
+                };
+                let other = item_to_elem(&other);
+                let (inactive, mut active_colors) = if active {
+                    (&other, elem.colors.clone())
+                } else {
+                    (&elem, other.colors.clone())
+                };
+                let mut inactive_colors = inactive.colors.clone();
+                if let Some(hover) = &inactive.hover_colors {
+                    inactive_colors = mix_colors(&inactive_colors, hover, look.hover);
+                }
+                if bubble_moving {
+                    // paint_tab_bar_around_active_tab paints it instead
+                    active_colors.bg = LinearRgba::TRANSPARENT.into();
+                    active_colors.border = BorderColor::new(LinearRgba::TRANSPARENT);
+                }
+                elem.colors = mix_colors(&inactive_colors, &active_colors, look.active);
+                elem.hover_colors = None;
+            }
+            let kids = match std::mem::replace(&mut elem.content, ElementContent::Children(vec![]))
+            {
                 ElementContent::Children(kids) => kids,
                 ElementContent::Text(_) | ElementContent::Poly { .. } => unreachable!(),
             };
-            if fixed_width {
-                let with_close =
-                    show_close && (active || roomy || self.tab_strip.hovered_tab == Some(tab_idx));
-                let title_width =
-                    (tab_width - tab_chrome - if with_close { close_width } else { 0. }).max(0.);
-                // Transparent rather than inheriting the tab's background:
-                // painting a translucent tab color twice would darken it
-                let mut content = vec![Element::new(&font, ElementContent::Children(kids))
-                    .min_width(Some(Dimension::Pixels(title_width)))
-                    .max_width(Some(Dimension::Pixels(title_width)))
+            let wants_close = show_close
+                && !ghost
+                && (!fixed_width || active || roomy || self.tab_strip.hovered_tab == Some(tab_idx));
+            // Transparent rather than inheriting the tab's background:
+            // painting a translucent tab color twice would darken it
+            let title = |kids: Vec<Element>, width: f32| {
+                Element::new(&font, ElementContent::Children(kids))
+                    .min_width(Some(Dimension::Pixels(width)))
+                    .max_width(Some(Dimension::Pixels(width)))
                     .colors(ElementColors {
                         border: BorderColor::default(),
                         bg: InheritableColor::Color(window::color::LinearRgba::TRANSPARENT),
                         text: InheritableColor::Inherited,
-                    })];
+                    })
+            };
+            if look.scale < 1. || ghost {
+                // Growing in or shrinking away: everything across the tab
+                // scales with it, apart from its border
+                let full_width = match ghost_width {
+                    Some(width) => width,
+                    None if fixed_width => tab_width,
+                    None => {
+                        let mut kids = kids.clone();
+                        if show_close {
+                            kids.push(make_x_button(
+                                &font, &metrics, &colors, tab_idx, active, true,
+                            ));
+                        }
+                        let mut full = elem.clone();
+                        full.max_width = Some(Dimension::Pixels(tab_width));
+                        full.content = ElementContent::Children(kids);
+                        measure(&full)?
+                    }
+                };
+                let scale = look.scale;
+                elem.padding.left = Dimension::Pixels(tab_padding * scale);
+                elem.padding.right = Dimension::Pixels(tab_padding * scale);
+                elem.margin.left = Dimension::Pixels(gap_left * scale);
+                elem.margin.right = Dimension::Pixels(gap_right * scale);
+                let inner =
+                    (full_width * scale - (2. * tab_padding + tab_gap) * scale - 2.).max(0.);
+                let with_close = wants_close && inner >= close_width + cell_width;
+                let title_width = (inner - if with_close { close_width } else { 0. }).max(0.);
+                let mut content = vec![title(kids, title_width)];
                 if with_close {
+                    content.push(make_x_button(
+                        &font, &metrics, &colors, tab_idx, active, false,
+                    ));
+                }
+                elem.max_width = None;
+                elem.content = ElementContent::Children(content);
+            } else if fixed_width {
+                let title_width =
+                    (tab_width - tab_chrome - if wants_close { close_width } else { 0. }).max(0.);
+                let mut content = vec![title(kids, title_width)];
+                if wants_close {
                     content.push(make_x_button(
                         &font, &metrics, &colors, tab_idx, active, false,
                     ));
@@ -910,15 +1059,22 @@ impl crate::TermWindow {
             } else {
                 let mut kids = kids;
                 elem.max_width = Some(Dimension::Pixels(tab_width));
-                if show_close {
+                if show_close && !ghost {
                     kids.push(make_x_button(
                         &font, &metrics, &colors, tab_idx, active, true,
                     ));
                 }
                 elem.content = ElementContent::Children(kids);
             }
+            if look.opacity < 1. {
+                fade_element(&mut elem, look.opacity);
+            }
+            if ghost {
+                make_inert(&mut elem);
+            }
             left_eles.push(elem);
         }
+        anim.set_order(shown_order);
         // A drop after the last visible tab
         if matches!(drop_index, Some(idx) if idx >= first_visible + num_visible) {
             left_eles.push(drop_marker_element(&font, &colors, tab_vertical_alignment));
@@ -980,14 +1136,41 @@ impl crate::TermWindow {
 
         let mut computed = self.compute_element(&layout_context, &tabs)?;
 
+        // Slide tabs that have changed places over from where they were
+        let mut placed = vec![];
+        for_each_tab(&mut computed, &mut |tab, tab_idx| {
+            if let Some(id) = id_of_idx.get(&tab_idx) {
+                placed.push((*id, tab_idx, tab.bounds.min_x(), tab.bounds.width()));
+            }
+        });
+        let offsets = anim.slide_offsets(&placed, first_visible, dragged_id);
+        if !offsets.is_empty() {
+            for_each_tab(&mut computed, &mut |tab, tab_idx| {
+                if let Some(offset) = id_of_idx.get(&tab_idx).and_then(|id| offsets.get(id)) {
+                    tab.translate(euclid::vec2(*offset, 0.));
+                }
+            });
+        }
+
         if let Some((dragged_idx, left)) = self.dragged_tab_position() {
             apply_tab_drag(&mut computed, dragged_idx, left);
         }
+        for_each_tab(&mut computed, &mut |tab, tab_idx| {
+            if let Some(id) = id_of_idx.get(&tab_idx) {
+                anim.shown_at(*id, tab.bounds.min_x(), tab.bounds.width());
+            }
+        });
 
         if connected {
             let radius = corner_size.evaluate_as_pixels(layout_context.width);
+            let active = find_active_tab(&computed).map(|tab| (tab.border_rect, tab.zindex));
+            let bubble = anim
+                .bubble(active.map(|(rect, _)| rect))
+                .zip(active.map(|(_, zindex)| zindex));
             self.paint_tab_bar_around_active_tab(
                 &mut computed,
+                bubble,
+                bubble_moving,
                 &layout_context,
                 &font,
                 radius,
@@ -1233,6 +1416,103 @@ fn apply_tab_drag(computed: &mut ComputedElement, dragged_idx: usize, left: f32)
     });
 }
 
+/// Mix `a` with `amount` of `b`, as premultiplied colors, so that a fade
+/// from transparent doesn't pass through black
+fn mix_rgba(a: LinearRgba, b: LinearRgba, amount: f32) -> LinearRgba {
+    let alpha = a.3 + (b.3 - a.3) * amount;
+    if alpha <= 0. {
+        return LinearRgba::TRANSPARENT;
+    }
+    let channel = |x: f32, y: f32| (x * a.3 + (y * b.3 - x * a.3) * amount) / alpha;
+    LinearRgba(
+        channel(a.0, b.0),
+        channel(a.1, b.1),
+        channel(a.2, b.2),
+        alpha,
+    )
+}
+
+fn mix_inheritable(a: &InheritableColor, b: &InheritableColor, amount: f32) -> InheritableColor {
+    match (a, b) {
+        (InheritableColor::Color(a), InheritableColor::Color(b)) => {
+            InheritableColor::Color(mix_rgba(*a, *b, amount))
+        }
+        _ if amount < 0.5 => a.clone(),
+        _ => b.clone(),
+    }
+}
+
+/// Blend between two sets of element colors
+fn mix_colors(a: &ElementColors, b: &ElementColors, amount: f32) -> ElementColors {
+    if amount <= 0. {
+        return a.clone();
+    }
+    if amount >= 1. {
+        return b.clone();
+    }
+    ElementColors {
+        border: BorderColor {
+            left: mix_rgba(a.border.left, b.border.left, amount),
+            top: mix_rgba(a.border.top, b.border.top, amount),
+            right: mix_rgba(a.border.right, b.border.right, amount),
+            bottom: mix_rgba(a.border.bottom, b.border.bottom, amount),
+        },
+        bg: mix_inheritable(&a.bg, &b.bg, amount),
+        text: mix_inheritable(&a.text, &b.text, amount),
+    }
+}
+
+fn fade_inheritable(color: &mut InheritableColor, opacity: f32) {
+    match color {
+        InheritableColor::Inherited => {}
+        InheritableColor::Color(color) => *color = color.mul_alpha(opacity),
+        InheritableColor::Animated {
+            color, alt_color, ..
+        } => {
+            *color = color.mul_alpha(opacity);
+            *alt_color = alt_color.mul_alpha(opacity);
+        }
+    }
+}
+
+fn fade_colors(colors: &mut ElementColors, opacity: f32) {
+    let border = &mut colors.border;
+    for side in [
+        &mut border.left,
+        &mut border.top,
+        &mut border.right,
+        &mut border.bottom,
+    ] {
+        *side = side.mul_alpha(opacity);
+    }
+    fade_inheritable(&mut colors.bg, opacity);
+    fade_inheritable(&mut colors.text, opacity);
+}
+
+/// Make an element, and everything in it, translucent
+fn fade_element(element: &mut Element, opacity: f32) {
+    fade_colors(&mut element.colors, opacity);
+    if let Some(hover) = &mut element.hover_colors {
+        fade_colors(hover, opacity);
+    }
+    if let ElementContent::Children(kids) = &mut element.content {
+        for kid in kids {
+            fade_element(kid, opacity);
+        }
+    }
+}
+
+/// Stop an element, and everything in it, from responding to the mouse
+fn make_inert(element: &mut Element) {
+    element.item_type = None;
+    element.hover_colors = None;
+    if let ElementContent::Children(kids) = &mut element.content {
+        for kid in kids {
+            make_inert(kid);
+        }
+    }
+}
+
 /// Marks where a tab being dragged over the tab bar would be dropped
 fn drop_marker_element(
     font: &Rc<LoadedFont>,
@@ -1273,6 +1553,8 @@ impl crate::TermWindow {
     fn paint_tab_bar_around_active_tab(
         &self,
         computed: &mut ComputedElement,
+        active: Option<(window::RectF, i8)>,
+        fill_tab: bool,
         layout_context: &LayoutContext,
         font: &Rc<LoadedFont>,
         radius: f32,
@@ -1301,7 +1583,6 @@ impl crate::TermWindow {
             }
         };
 
-        let active = find_active_tab(computed).map(|tab| (tab.border_rect, tab.zindex));
         // Curved pieces: position, size, shape, color, and the layer they
         // go on
         let mut curves: Vec<(
@@ -1325,6 +1606,10 @@ impl crate::TermWindow {
                 let r = radius;
                 let f = flare_radius.min(tab.height() - r).max(0.);
                 let (x0, x1) = (tab.min_x(), tab.max_x());
+                if fill_tab {
+                    // The tab is see-through while its shape moves
+                    rect(x0, tab.min_y(), x1, tab.max_y(), pane_bg);
+                }
                 // Either side of the tab and its curves
                 rect(bar.min_x(), bar.min_y(), x0 - f, bar.max_y(), bar_bg);
                 rect(x1 + f, bar.min_y(), bar.max_x(), bar.max_y(), bar_bg);

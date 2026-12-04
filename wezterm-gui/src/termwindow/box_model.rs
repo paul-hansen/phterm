@@ -210,6 +210,19 @@ impl ResolvedColor {
     }
 }
 
+impl ResolvedColor {
+    /// Text is drawn as a glyph mask tinted with its color, which ignores
+    /// the color's alpha: a translucent color has to be drawn as a
+    /// grayscale quad instead, which multiplies the two
+    fn is_translucent(&self) -> bool {
+        self.color.3 < 1.0 || self.alt_color.3 < 1.0
+    }
+
+    fn is_mostly_transparent(&self) -> bool {
+        self.color.3 < 0.5
+    }
+}
+
 impl From<LinearRgba> for ResolvedColor {
     fn from(color: LinearRgba) -> Self {
         Self {
@@ -883,8 +896,12 @@ impl super::TermWindow {
                                 pos_x + left + width as f32,
                                 pos_y + height as f32,
                             );
-                            self.resolve_text(colors, inherited_colors).apply(&mut quad);
+                            let color = self.resolve_text(colors, inherited_colors);
+                            color.apply(&mut quad);
                             quad.set_texture(sprite.texture_coords());
+                            if color.is_translucent() {
+                                quad.set_grayscale();
+                            }
                             quad.set_hsv(None);
                             pos_x += width as f32;
                         }
@@ -903,17 +920,27 @@ impl super::TermWindow {
                                 let width = texture.coords.size.width as f32 * glyph.scale as f32;
                                 let height = texture.coords.size.height as f32 * glyph.scale as f32;
 
-                                let mut quad = layers.allocate(1)?;
-                                quad.set_position(
-                                    pos_x + left,
-                                    pos_y,
-                                    pos_x + left + width,
-                                    pos_y + height,
-                                );
-                                self.resolve_text(colors, inherited_colors).apply(&mut quad);
-                                quad.set_texture(texture.texture_coords());
-                                quad.set_has_color(glyph.has_color);
-                                quad.set_hsv(None);
+                                let color = self.resolve_text(colors, inherited_colors);
+                                // A color glyph, such as an emoji, can't be
+                                // made translucent: hide it once mostly
+                                // faded out instead
+                                if !(glyph.has_color && color.is_mostly_transparent()) {
+                                    let mut quad = layers.allocate(1)?;
+                                    quad.set_position(
+                                        pos_x + left,
+                                        pos_y,
+                                        pos_x + left + width,
+                                        pos_y + height,
+                                    );
+                                    color.apply(&mut quad);
+                                    quad.set_texture(texture.texture_coords());
+                                    if !glyph.has_color && color.is_translucent() {
+                                        quad.set_grayscale();
+                                    } else {
+                                        quad.set_has_color(glyph.has_color);
+                                    }
+                                    quad.set_hsv(None);
+                                }
                             }
                             pos_x += glyph.x_advance.get() as f32;
                         }
@@ -950,7 +977,11 @@ impl super::TermWindow {
                         euclid::size2(poly.width, poly.height),
                         LinearRgba::TRANSPARENT,
                     )?;
-                    self.resolve_text(colors, inherited_colors).apply(&mut quad);
+                    let color = self.resolve_text(colors, inherited_colors);
+                    color.apply(&mut quad);
+                    if color.is_translucent() {
+                        quad.set_grayscale();
+                    }
                 }
             }
         }

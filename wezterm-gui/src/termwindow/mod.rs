@@ -83,6 +83,7 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
+mod tabanim;
 mod tabdrag;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
@@ -406,6 +407,8 @@ pub struct TermWindow {
     tab_drag: Option<tabdrag::TabDrag>,
     /// Firefox-style tab sizing and overflow state for the fancy tab bar
     tab_strip: tabdrag::TabStripState,
+    /// Tracks how the fancy tab bar was shown, to animate changes to it
+    tab_anim: RefCell<tabanim::TabAnimator>,
     pub right_status: String,
     pub left_status: String,
     last_ui_item: Option<UIItem>,
@@ -730,6 +733,7 @@ impl TermWindow {
             fancy_tab_bar: None,
             tab_drag: None,
             tab_strip: tabdrag::TabStripState::default(),
+            tab_anim: RefCell::new(tabanim::TabAnimator::default()),
             right_status: String::new(),
             left_status: String::new(),
             last_mouse_coords: (0, -1),

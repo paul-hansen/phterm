@@ -15,10 +15,18 @@ impl crate::TermWindow {
         self.update_next_frame_time(self.tab_bar.next_progress_frame_due());
 
         if self.config.use_fancy_tab_bar {
+            // While tabs are animating, lay the tab bar out afresh for
+            // every frame
+            if self.tab_anim.borrow().is_busy() {
+                self.fancy_tab_bar.take();
+            }
             if self.fancy_tab_bar.is_none() {
                 let palette = self.palette().clone();
                 let tab_bar = self.build_fancy_tab_bar(&palette)?;
                 self.fancy_tab_bar.replace(tab_bar);
+            }
+            if self.tab_anim.borrow().is_busy() {
+                self.update_next_frame_time(Some(self.next_tab_animation_frame()));
             }
 
             self.ui_items.append(&mut self.paint_fancy_tab_bar()?);
