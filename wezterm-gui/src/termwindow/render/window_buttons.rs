@@ -271,6 +271,14 @@ mod kde {
         ((metrics.cell_size.height as f32 * 0.18).round() * 2.).max(6.)
     }
 
+    /// The room above a button, centering it in the tab bar, and the room
+    /// on either side of it
+    pub fn offsets(metrics: &RenderMetrics, tab_bar_height: f32) -> (f32, f32) {
+        let glyph = glyph_size(metrics);
+        let above = ((tab_bar_height - glyph * 2.) / 2.).floor().max(0.);
+        (above, (glyph * 0.3).round())
+    }
+
     pub fn sized_poly(poly: &'static [Poly], metrics: &RenderMetrics) -> SizedPoly {
         let size = Dimension::Pixels(glyph_size(metrics));
         SizedPoly {
@@ -312,6 +320,29 @@ mod kde {
                 text: hover_fg.into(),
             },
         }
+    }
+}
+
+/// Extra room between the window buttons and the edge of the window, so
+/// that buttons centered in the tab bar are as far from the side of the
+/// window as from its top
+pub fn window_buttons_edge_padding(
+    config: &ConfigHandle,
+    metrics: &RenderMetrics,
+    tab_bar_height: f32,
+) -> f32 {
+    if !config
+        .window_decorations
+        .contains(window::WindowDecorations::INTEGRATED_BUTTONS)
+    {
+        return 0.;
+    }
+    match config.integrated_title_button_style {
+        Style::Kde => {
+            let (above, spacing) = self::kde::offsets(metrics, tab_bar_height);
+            (above - spacing).max(0.)
+        }
+        _ => 0.,
     }
 }
 
@@ -435,17 +466,16 @@ pub fn window_button_element(
         }
         Style::Kde => {
             let glyph = self::kde::glyph_size(metrics);
-            let button = glyph * 2.;
             let radius = Dimension::Pixels(glyph);
             let corner = |poly| SizedPoly {
                 width: radius,
                 height: radius,
                 poly,
             };
-            let spacing = Dimension::Pixels((glyph * 0.3).round());
             // Centered in the tab bar, as Breeze centers its buttons in
             // the titlebar
-            let above = ((tab_bar_height - button) / 2.).floor().max(0.);
+            let (above, spacing) = self::kde::offsets(metrics, tab_bar_height);
+            let spacing = Dimension::Pixels(spacing);
             element
                 .zindex(1)
                 .vertical_align(VerticalAlign::Top)
