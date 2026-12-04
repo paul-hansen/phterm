@@ -79,6 +79,8 @@ pub struct BorderFrame {
     width: u32,
     height: u32,
     scale: i32,
+    /// The radius of the window's rounded corners, in surface units
+    radius: f32,
     dirty: bool,
     /// The edge under the pointer
     edge: Option<ResizeEdge>,
@@ -114,6 +116,7 @@ impl BorderFrame {
             width: 1,
             height: 1,
             scale: 1,
+            radius: 0.,
             dirty: true,
             edge: None,
         })
@@ -121,15 +124,30 @@ impl BorderFrame {
 
     /// The position of each part relative to the window, and its size, in
     /// surface units
+    ///
+    /// The top and bottom parts reach into the window as far as its corners
+    /// are rounded, to draw around them.
     fn geometry(&self, idx: usize) -> (i32, i32, u32, u32) {
         let e = EXTENT as i32;
         let (w, h) = (self.width, self.height);
+        let c = self.corner_inset();
         match idx {
-            TOP => (-e, -e, w + 2 * EXTENT, EXTENT),
-            BOTTOM => (-e, h as i32, w + 2 * EXTENT, EXTENT),
-            LEFT => (-e, 0, EXTENT, h),
-            _ => (w as i32, 0, EXTENT, h),
+            TOP => (-e, -e, w + 2 * EXTENT, EXTENT + c),
+            BOTTOM => (-e, (h - c) as i32, w + 2 * EXTENT, EXTENT + c),
+            LEFT => (-e, c as i32, EXTENT, h - 2 * c),
+            _ => (w as i32, c as i32, EXTENT, h - 2 * c),
         }
+    }
+
+    /// The radius of the window's rounded corners, in surface units
+    fn radius(&self) -> f64 {
+        let max = (self.width.min(self.height) / 2) as f64;
+        (self.radius as f64).clamp(0., max)
+    }
+
+    /// How far the window's rounded corners reach along its sides
+    fn corner_inset(&self) -> u32 {
+        self.radius().ceil() as u32
     }
 
     /// The part of each part that resizes the window, in the part's own
@@ -137,11 +155,12 @@ impl BorderFrame {
     fn grip(&self, idx: usize) -> (i32, i32, i32, i32) {
         let (e, g) = (EXTENT as i32, GRIP as i32);
         let (w, h) = (self.width as i32, self.height as i32);
+        let c = self.corner_inset() as i32;
         match idx {
             TOP => (e - g, e - g, w + 2 * g, g),
-            BOTTOM => (e - g, 0, w + 2 * g, g),
-            LEFT => (e - g, 0, g, h),
-            _ => (0, 0, g, h),
+            BOTTOM => (e - g, c, w + 2 * g, g),
+            LEFT => (e - g, 0, g, h - 2 * c),
+            _ => (0, 0, g, h - 2 * c),
         }
     }
 
@@ -200,6 +219,7 @@ impl BorderFrame {
 
     pub fn draw(&mut self) {
         self.dirty = false;
+        self.radius = config::configuration().window_corner_radius;
         let scale = self.scale;
         let active = self.state.contains(WindowState::ACTIVATED);
         let (shadow, outline) = if active {
@@ -207,7 +227,9 @@ impl BorderFrame {
         } else {
             (SHADOW_INACTIVE, OUTLINE_INACTIVE)
         };
-        let (w, h) = (self.width as f64, self.height as f64);
+        // The width of a device pixel, in surface units, to antialias
+        let px = 1. / scale as f64;
+        let rect = (self.width as f64, self.height as f64, self.radius());
 
         for idx in 0..self.parts.len() {
             let part = &self.parts[idx];
@@ -231,17 +253,20 @@ impl BorderFrame {
                 let x = x0 as f64 + (bx + 0.5) / scale as f64;
                 let y = y0 as f64 + (by + 0.5) / scale as f64;
 
+                // How much of the pixel is outside the window, which
+                // covers the rest of it
+                let d = rounded_rect_distance(rect, x, y, 0.);
+                let outside = ((d + px / 2.) / px).clamp(0., 1.) as f32;
+
                 // The shadow fades out with the distance to the window,
                 // moved down a little
-                let dx = (-x).max(x - w).max(0.);
-                let dy = (SHADOW_OFFSET - y).max(y - h - SHADOW_OFFSET).max(0.);
-                let t = ((dx * dx + dy * dy).sqrt() / EXTENT as f64).min(1.) as f32;
-                let shadow_alpha = shadow * (1. - t).powi(3);
+                let t = (rounded_rect_distance(rect, x, y, SHADOW_OFFSET).max(0.) / EXTENT as f64)
+                    .min(1.) as f32;
+                let shadow_alpha = shadow * (1. - t).powi(3) * outside;
 
                 // The outline is the first surface unit around the window
-                let ox = (-x).max(x - w);
-                let oy = (-y).max(y - h);
-                let outline_alpha = if ox.max(oy) <= 1. { outline } else { 0. };
+                let within = ((1. - d + px / 2.) / px).clamp(0., 1.) as f32;
+                let outline_alpha = outline * outside.min(within);
 
                 // Premultiplied outline over the black shadow
                 let alpha = outline_alpha + shadow_alpha * (1. - outline_alpha);
@@ -335,4 +360,15 @@ impl BorderFrame {
             _ => None,
         }
     }
+}
+
+/// The signed distance from `x`,`y` to a `(width, height, radius)` rounded
+/// rectangle at the origin, moved down by `offset`: negative inside it
+fn rounded_rect_distance(rect: (f64, f64, f64), x: f64, y: f64, offset: f64) -> f64 {
+    let (width, height, r) = rect;
+    let (hw, hh) = (width / 2., height / 2.);
+    let qx = (x - hw).abs() - (hw - r);
+    let qy = (y - offset - hh).abs() - (hh - r);
+    let outside = (qx.max(0.).powi(2) + qy.max(0.).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.) - r
 }

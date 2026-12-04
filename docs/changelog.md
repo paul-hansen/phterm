@@ -121,6 +121,9 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* [window_corner_radius](config/lua/config/window_corner_radius.md) rounds
+  the window's corners, like KDE Plasma's Breeze, when WezTerm draws its
+  border on Wayland.
 * [integrated_title_button_style](config/lua/config/integrated_title_button_style.md)
   has a new `"Kde"` style, which draws the window buttons like KDE Plasma's
   Breeze window decoration.

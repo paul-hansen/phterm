@@ -432,6 +432,10 @@ impl WindowOps for WaylandWindow {
         });
     }
 
+    fn draws_own_border(&self) -> bool {
+        uses_border_frame(&config::configuration())
+    }
+
     fn request_drag_move(&self) {
         WaylandConnection::with_window_inner(self.0, |inner| {
             inner.request_drag_move();

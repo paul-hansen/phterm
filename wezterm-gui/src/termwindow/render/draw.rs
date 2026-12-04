@@ -10,6 +10,22 @@ use ::window::glium::{BlendingFunction, LinearBlendingFactor, Surface};
 use config::FreeTypeLoadTarget;
 
 impl crate::TermWindow {
+    /// The radius of the window's rounded corners, in pixels: only when the
+    /// window draws its own border, and isn't filling the screen
+    pub fn window_corner_radius(&self) -> f32 {
+        let draws_border = self.window.as_ref().map_or(false, |window| {
+            ::window::WindowOps::draws_own_border(window)
+        });
+        if !draws_border
+            || self
+                .window_state
+                .intersects(::window::WindowState::MAXIMIZED | ::window::WindowState::FULL_SCREEN)
+        {
+            return 0.;
+        }
+        (self.config.window_corner_radius * self.dimensions.dpi as f32 / 96.).max(0.)
+    }
+
     pub fn call_draw(&mut self, frame: &mut RenderFrame) -> anyhow::Result<()> {
         match frame {
             RenderFrame::Glium(ref mut frame) => self.call_draw_glium(frame),
@@ -20,6 +36,11 @@ impl crate::TermWindow {
     fn call_draw_webgpu(&mut self) -> anyhow::Result<()> {
         use crate::termwindow::webgpu::WebGpuTexture;
 
+        let corner_radius = self.window_corner_radius();
+        let window_size = [
+            self.dimensions.pixel_width as f32,
+            self.dimensions.pixel_height as f32,
+        ];
         let webgpu = self.webgpu.as_mut().unwrap();
         let render_state = self.render_state.as_ref().unwrap();
 
@@ -124,6 +145,9 @@ impl crate::TermWindow {
                         foreground_text_hsb,
                         milliseconds,
                         projection,
+                        window_size,
+                        corner_radius,
+                        _padding: 0.,
                     });
 
                     render_pass.set_pipeline(&webgpu.render_pipeline);
@@ -229,6 +253,11 @@ impl crate::TermWindow {
         );
 
         let milliseconds = self.created.elapsed().as_millis() as u32;
+        let corner_radius = self.window_corner_radius();
+        let window_size = (
+            self.dimensions.pixel_width as f32,
+            self.dimensions.pixel_height as f32,
+        );
 
         let cursor_blink: ColorEaseUniform = (*self.cursor_blink_state.borrow()).into();
         let blink: ColorEaseUniform = (*self.blink_state.borrow()).into();
@@ -250,6 +279,8 @@ impl crate::TermWindow {
                     uniforms.add("foreground_text_hsb", &foreground_text_hsb);
                     uniforms.add("subpixel_aa", &subpixel_aa);
                     uniforms.add("milliseconds", &milliseconds);
+                    uniforms.add("window_size", &window_size);
+                    uniforms.add("corner_radius", &corner_radius);
                     uniforms.add_struct("cursor_blink", &cursor_blink);
                     uniforms.add_struct("blink", &blink);
                     uniforms.add_struct("rapid_blink", &rapid_blink);

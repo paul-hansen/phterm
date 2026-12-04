@@ -386,6 +386,14 @@ impl WindowOps for Window {
         }
     }
 
+    fn draws_own_border(&self) -> bool {
+        match self {
+            Self::X11(x) => x.draws_own_border(),
+            #[cfg(feature = "wayland")]
+            Self::Wayland(w) => w.draws_own_border(),
+        }
+    }
+
     fn request_drag_move(&self) {
         match self {
             Self::X11(x) => x.request_drag_move(),

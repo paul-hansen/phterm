@@ -81,6 +81,11 @@ pub struct Config {
     #[dynamic(default)]
     pub window_decorations: WindowDecorations,
 
+    /// The radius of the window's rounded corners, in pixels at 96 dpi,
+    /// for windows whose border WezTerm draws itself
+    #[dynamic(default = "default_window_corner_radius")]
+    pub window_corner_radius: f32,
+
     #[dynamic(default = "default_integrated_title_buttons")]
     pub integrated_title_buttons: Vec<IntegratedTitleButton>,
 
@@ -1688,6 +1693,11 @@ fn default_command_palette_fg_color() -> RgbaColor {
 
 fn default_command_palette_bg_color() -> RgbaColor {
     (0x33, 0x33, 0x33).into()
+}
+
+/// Like the corners of KDE Plasma's Breeze window decoration
+fn default_window_corner_radius() -> f32 {
+    6.0
 }
 
 fn default_swallow_mouse_click_on_window_focus() -> bool {
