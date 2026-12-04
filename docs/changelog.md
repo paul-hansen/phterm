@@ -252,6 +252,8 @@ As features stabilize some brief notes about them will accumulate here.
   neither a server side decoration nor WezTerm's own window frame. They now
   have a border like KDE Plasma's Breeze, a thin outline and a soft shadow
   around the window, that resizes them.
+* Wayland: dragging the empty part of the tab bar didn't move the window,
+  and dragging a tab out of an inactive window took a second click.
 * Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the
   alternate screen for panes in a `wezterm connect` domain, because the client
   always reported the alternate screen as inactive. The server now advises the

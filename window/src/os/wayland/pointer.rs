@@ -43,6 +43,9 @@ impl PointerHandler for WaylandState {
             }
             if let Some(serial) = event_serial(&evt) {
                 *self.last_serial.borrow_mut() = serial;
+                if let PointerEventKind::Press { .. } = evt.kind {
+                    *self.last_press_serial.borrow_mut() = serial;
+                }
                 pstate.serial = serial;
             }
             if let Some((pending, events, consumed)) = self.frame_events_for_window(evt) {
