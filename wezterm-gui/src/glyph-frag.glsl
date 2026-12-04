@@ -21,6 +21,21 @@ uniform sampler2D atlas_nearest_sampler;
 uniform sampler2D atlas_linear_sampler;
 uniform bool subpixel_aa;
 uniform uint milliseconds;
+// The size of the window, in pixels, and the radius of its rounded corners;
+// 0 for square ones
+uniform vec2 window_size;
+uniform float corner_radius;
+
+// How much of the pixel at `pos` lies inside the window's rounded corners
+float corner_coverage(vec2 pos) {
+  if (corner_radius <= 0.0) {
+    return 1.0;
+  }
+  vec2 half_size = window_size * 0.5;
+  vec2 q = abs(pos - half_size) - (half_size - vec2(corner_radius));
+  float outside = length(max(q, vec2(0.0))) - corner_radius;
+  return clamp(0.5 - outside, 0.0, 1.0);
+}
 
 struct ColorEase {
   vec4 in_function;
@@ -154,6 +169,14 @@ void main() {
   }
 
   color = apply_hsv(color, o_hsv);
+
+  // Leave the rounded-off corners of the window transparent
+  float coverage = corner_coverage(gl_FragCoord.xy);
+  if (subpixel_aa) {
+    colorMask *= coverage;
+  } else {
+    color.a *= coverage;
+  }
 
   // We MUST output SRGB and tell glium that we do that (outputs_srgb),
   // otherwise something in glium over-gamma-corrects depending on the gl setup.

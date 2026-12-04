@@ -372,6 +372,12 @@ pub trait WindowOps {
         false
     }
 
+    /// Whether the window draws its own border, without a title bar, so
+    /// that the application should round its corners to match
+    fn draws_own_border(&self) -> bool {
+        false
+    }
+
     /// During an internal drag started by this window, have the system
     /// move the next window that is created along with the drag, from the
     /// moment it is shown until the drop, with its point `offset` (in

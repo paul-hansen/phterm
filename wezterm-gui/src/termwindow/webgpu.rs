@@ -17,6 +17,9 @@ pub struct ShaderUniform {
     pub foreground_text_hsb: [f32; 3],
     pub milliseconds: u32,
     pub projection: [[f32; 4]; 4],
+    pub window_size: [f32; 2],
+    pub corner_radius: f32,
+    pub _padding: f32,
     // sampler2D atlas_nearest_sampler;
     // sampler2D atlas_linear_sampler;
 }
