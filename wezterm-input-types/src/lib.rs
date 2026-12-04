@@ -2144,6 +2144,7 @@ pub enum IntegratedTitleButtonAlignment {
 pub enum IntegratedTitleButtonStyle {
     Windows,
     Gnome,
+    Kde,
     MacOsNative,
 }
 
@@ -2171,12 +2172,13 @@ impl FromDynamic for IntegratedTitleButtonStyle {
             let style = match string.as_str() {
                 "Windows" => Self::Windows,
                 "Gnome" => Self::Gnome,
+                "Kde" => Self::Kde,
                 "MacOsNative" if cfg!(target_os = "macos") => Self::MacOsNative,
                 _ => {
                     return Err(wezterm_dynamic::Error::InvalidVariantForType {
                         variant_name: string.to_string(),
                         type_name,
-                        possible: &["Windows", "Gnome", "MacOsNative"],
+                        possible: &["Windows", "Gnome", "Kde", "MacOsNative"],
                     });
                 }
             };

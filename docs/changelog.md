@@ -121,6 +121,9 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* [integrated_title_button_style](config/lua/config/integrated_title_button_style.md)
+  has a new `"Kde"` style, which draws the window buttons like KDE Plasma's
+  Breeze window decoration.
 * Browser-style tabs in the fancy tab bar:
     * Tabs can be dragged to reorder them. On Wayland and macOS, pulling a
       tab out of the tab bar shows a preview of it under the pointer, and it
