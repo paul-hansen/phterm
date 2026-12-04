@@ -432,6 +432,13 @@ impl WindowOps for WaylandWindow {
         });
     }
 
+    fn request_drag_move(&self) {
+        WaylandConnection::with_window_inner(self.0, |inner| {
+            inner.request_drag_move();
+            Ok(())
+        });
+    }
+
     fn set_cursor(&self, cursor: Option<CursorIcon>) {
         WaylandConnection::with_window_inner(self.0, move |inner| {
             inner.set_cursor(cursor);
@@ -828,7 +835,7 @@ impl WaylandWindowInner {
         let conn = Connection::get().unwrap().wayland();
         let qh = conn.event_queue.borrow().handle();
         let mut state = conn.wayland_state.borrow_mut();
-        let serial = *state.last_serial.borrow();
+        let serial = *state.last_press_serial.borrow();
 
         if state.data_device.is_none() {
             bail!("no data device");
@@ -1458,6 +1465,29 @@ impl WaylandWindowInner {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Lets the compositor move the window with the pointer, from the
+    /// button press that was just handled
+    fn request_drag_move(&mut self) {
+        let conn = Connection::get().unwrap().wayland();
+        let state = conn.wayland_state.borrow();
+        let serial = *state.last_press_serial.borrow();
+        let Some(pointer) = state.pointer.as_ref() else {
+            return;
+        };
+        let seat = pointer
+            .pointer()
+            .data::<PointerUserData>()
+            .unwrap()
+            .pdata
+            .seat();
+        if let Some(window) = self.window.as_ref() {
+            window.move_(seat, serial);
+            // The compositor now owns the pointer until the move ends, and
+            // we won't see the button being released
+            self.mouse_buttons = MouseButtons::NONE;
         }
     }
 

@@ -546,7 +546,11 @@ impl super::TermWindow {
                     if !maximized && !cfg!(target_os = "macos") {
                         self.window_drag_position.replace(event.clone());
                     }
-                    context.request_drag_move();
+                    // Not after a double click that just maximized or
+                    // restored the window
+                    if !(tab_bar_is_titlebar && double_click) {
+                        context.request_drag_move();
+                    }
                 }
                 TabBarItem::WindowButton(button) => {
                     use window::IntegratedTitleButton as Button;

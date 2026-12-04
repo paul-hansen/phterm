@@ -62,6 +62,10 @@ pub(super) struct WaylandState {
 
     pub(super) active_surface_id: RefCell<Option<ObjectId>>,
     pub(super) last_serial: RefCell<u32>,
+    /// The serial of the last pointer button press. Moving the window or
+    /// starting a drag needs it: the keyboard focus that a click on an
+    /// inactive window brings has a later serial, that won't do.
+    pub(super) last_press_serial: RefCell<u32>,
     pub(super) keyboard: Option<WlKeyboard>,
     pub(super) keyboard_mapper: Option<KeyboardWithFallback>,
     pub(super) key_repeat_delay: i32,
@@ -162,6 +166,7 @@ impl WaylandState {
             xdg: XdgShell::bind(globals, qh)?,
             active_surface_id: RefCell::new(None),
             last_serial: RefCell::new(0),
+            last_press_serial: RefCell::new(0),
             keyboard: None,
             keyboard_mapper: None,
             key_repeat_rate: 25,
