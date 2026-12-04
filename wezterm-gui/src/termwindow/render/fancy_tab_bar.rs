@@ -3,7 +3,9 @@ use crate::tabbar::{TabBarItem, TabEntry};
 use crate::termwindow::box_model::*;
 use crate::termwindow::render::corners::*;
 
-use crate::termwindow::render::window_buttons::window_button_element;
+use crate::termwindow::render::window_buttons::{
+    window_button_element, window_buttons_edge_padding,
+};
 use crate::termwindow::{UIItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
 use config::{Dimension, DimensionContext, TabBarColors};
@@ -710,7 +712,11 @@ impl crate::TermWindow {
                     Dimension::Cells(0.5)
                 }
             } else {
-                Dimension::Pixels(0.0)
+                Dimension::Pixels(window_buttons_edge_padding(
+                    &self.config,
+                    &metrics,
+                    tab_bar_height,
+                ))
             }
         } else {
             // Room for the curve at the base of the first tab, when it's
@@ -949,6 +955,16 @@ impl crate::TermWindow {
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
                 .colors(container_colors.clone())
+                .padding(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Pixels(if window_buttons_at_left {
+                        0.
+                    } else {
+                        window_buttons_edge_padding(&self.config, &metrics, tab_bar_height)
+                    }),
+                    top: Dimension::Cells(0.),
+                    bottom: Dimension::Cells(0.),
+                })
                 .float(Float::Right),
         );
 
