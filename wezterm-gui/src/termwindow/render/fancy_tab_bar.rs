@@ -187,7 +187,47 @@ impl crate::TermWindow {
             window::color::LinearRgba::TRANSPARENT
         };
         let bar_bg = bar_bg_srgb.to_linear();
-        let corner_size = Dimension::Cells(0.5);
+        // The horizontal padding of a tab: half a cell, in whole pixels
+        let tab_padding = (metrics.cell_size.width as f32 * 0.5).floor();
+        // The same in both directions, in pixels, so that the corners are
+        // round: a dimension in cells would be measured in cell heights
+        // vertically, making the corners twice as tall as they are wide
+        let corner_radius = tab_padding;
+        let corner_size = Dimension::Pixels(corner_radius);
+        // With connect_active_tab_to_pane, inactive tabs show as pills on
+        // hover, floating `tab_gap` above the pane. Every tab is spaced
+        // `tab_gap` from its neighbors, so a pill is the same distance from
+        // the pane, from other pills, and from the sides of the active tab.
+        // The curves at the base of the active tab reach further out than
+        // that, but they're drawn beneath the tabs, so a pill's rounded
+        // corner tucks in over them.
+        //
+        // Vertically, a tab is a line of text with a 1px border, and the
+        // gaps and padding have to fit in what's left of the tab bar's
+        // height. If they didn't, the active tab would hang down over the
+        // top of the pane, which shows as a lighter line where the two
+        // overlap when the window is translucent.
+        let spare_height = (tab_bar_height - metrics.cell_size.height as f32 - 2.).max(0.);
+        let tab_gap = if connected {
+            (metrics.cell_size.height as f32 * 0.2)
+                .round()
+                .min((spare_height / 2.).floor())
+        } else {
+            0.
+        };
+        let (gap_left, gap_right) = ((tab_gap / 2.).floor(), (tab_gap / 2.).ceil());
+        // The vertical padding of an inactive tab, in whole pixels so that
+        // the active tab can match it exactly
+        let tab_padding_v = ((spare_height - 2. * tab_gap) / 2.).floor().max(0.);
+        // Any pixel left over goes on the side of the tabs away from the
+        // pane, for every tab alike
+        let tab_outer_gap = tab_gap + (spare_height - 2. * tab_gap - 2. * tab_padding_v).max(0.);
+        // A pill's bottom corner nests inside the curve at the base of the
+        // neighboring active tab, `tab_gap` away from it. Like nested
+        // rounded corners elsewhere, the outer curve's radius is the inner
+        // one's plus the gap, which puts both arcs on the same center so
+        // that the gap between them stays even all the way around.
+        let flare_radius = corner_radius + tab_gap;
         let rounded = |poly: &'static [Poly]| SizedPoly {
             width: corner_size,
             height: corner_size,
@@ -280,24 +320,36 @@ impl crate::TermWindow {
                     .item_type(UIItemType::TabBar(item.item.clone()))
                     .margin(if is_bottom {
                         BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
+                            left: Dimension::Pixels(gap_left),
+                            right: Dimension::Pixels(gap_right),
                             top: Dimension::Cells(0.),
-                            bottom: Dimension::Cells(0.2),
+                            bottom: Dimension::Pixels(tab_outer_gap),
                         }
                     } else {
                         BoxDimension {
-                            left: Dimension::Cells(0.),
-                            right: Dimension::Cells(0.),
-                            top: Dimension::Cells(0.2),
+                            left: Dimension::Pixels(gap_left),
+                            right: Dimension::Pixels(gap_right),
+                            top: Dimension::Pixels(tab_outer_gap),
                             bottom: Dimension::Cells(0.),
                         }
                     })
                     .padding(BoxDimension {
-                        left: Dimension::Cells(0.5),
-                        right: Dimension::Cells(0.5),
-                        top: Dimension::Cells(0.25),
-                        bottom: Dimension::Cells(0.25),
+                        left: Dimension::Pixels(tab_padding),
+                        right: Dimension::Pixels(tab_padding),
+                        // Where an inactive tab has the gap between it and
+                        // the pane, the active tab, which runs into the
+                        // pane, has more padding instead, so that its title
+                        // stays put when it's activated
+                        top: Dimension::Pixels(if is_bottom {
+                            tab_padding_v + tab_gap
+                        } else {
+                            tab_padding_v
+                        }),
+                        bottom: Dimension::Pixels(if is_bottom {
+                            tab_padding_v
+                        } else {
+                            tab_padding_v + tab_gap
+                        }),
                     })
                     // Square: paint_tab_bar_around_active_tab rounds its
                     // corners off by drawing the tab bar over them
@@ -316,16 +368,16 @@ impl crate::TermWindow {
                     // Inactive tabs float above the bottom of the tab bar
                     // and only get a background, as a pill, under the mouse
                     .margin(BoxDimension {
-                        left: Dimension::Cells(0.),
-                        right: Dimension::Cells(0.),
-                        top: Dimension::Cells(0.2),
-                        bottom: Dimension::Cells(0.2),
+                        left: Dimension::Pixels(gap_left),
+                        right: Dimension::Pixels(gap_right),
+                        top: Dimension::Pixels(if is_bottom { tab_gap } else { tab_outer_gap }),
+                        bottom: Dimension::Pixels(if is_bottom { tab_outer_gap } else { tab_gap }),
                     })
                     .padding(BoxDimension {
-                        left: Dimension::Cells(0.5),
-                        right: Dimension::Cells(0.5),
-                        top: Dimension::Cells(0.15),
-                        bottom: Dimension::Cells(0.15),
+                        left: Dimension::Pixels(tab_padding),
+                        right: Dimension::Pixels(tab_padding),
+                        top: Dimension::Pixels(tab_padding_v),
+                        bottom: Dimension::Pixels(tab_padding_v),
                     })
                     .border(BoxDimension::new(Dimension::Pixels(1.)))
                     .border_corners(Some(Corners {
@@ -613,7 +665,9 @@ impl crate::TermWindow {
                 Dimension::Pixels(0.0)
             }
         } else {
-            Dimension::Cells(0.5)
+            // Room for the curve at the base of the first tab, when it's
+            // the active one, so that it isn't cut off by the window edge
+            Dimension::Pixels(tab_padding.max(flare_radius - gap_left))
         };
 
         let border = self.get_os_border();
@@ -684,9 +738,11 @@ impl crate::TermWindow {
         } else {
             0.
         };
-        // The horizontal padding (half a cell either side, which the box
-        // model rounds down) and 1px border of a tab
-        let tab_chrome = 2. * (cell_width * 0.5).floor() + 2.;
+        // Everything in the width of a tab's slot besides its title: the
+        // horizontal padding (half a cell either side, which the box model
+        // rounds down), 1px border, and with connect_active_tab_to_pane,
+        // the gap around it. tab_width is the width of a whole slot.
+        let tab_chrome = 2. * tab_padding + 2. + tab_gap;
 
         let fixed_width = self.config.fixed_width_tabs;
         let mut first_visible = 0;
@@ -731,11 +787,15 @@ impl crate::TermWindow {
             }
         } else {
             let num_buttons = num_tabs + new_tab_button.iter().count();
-            ((self.dimensions.pixel_width as f32 / num_buttons.max(1) as f32) - (1.5 * cell_width))
+            ((self.dimensions.pixel_width as f32 / num_buttons.max(1) as f32)
+                - (1.5 * cell_width)
+                - tab_gap)
                 .max(0.)
         };
         if fixed_width {
             if let Some(lock) = self.tab_strip.width_lock {
+                // The lock was taken from a tab's UI item, which spans its
+                // whole slot
                 tab_width = tab_width.min(lock);
             }
             // Whole pixels, so that every tab comes out the same width
@@ -867,6 +927,7 @@ impl crate::TermWindow {
                 &layout_context,
                 &font,
                 radius,
+                flare_radius,
                 bar_bg,
                 pane_bg,
                 tab_highlight(palette, bar_bg_srgb),
@@ -1135,12 +1196,17 @@ impl crate::TermWindow {
         layout_context: &LayoutContext,
         font: &Rc<LoadedFont>,
         radius: f32,
+        flare_radius: f32,
         bar_bg: window::color::LinearRgba,
         pane_bg: window::color::LinearRgba,
         highlight: window::color::LinearRgba,
     ) -> anyhow::Result<()> {
         let bar = computed.bounds;
-        let zindex = computed.zindex;
+        // The background, and the curves that join the active tab to the
+        // pane, go on a layer beneath the tabs: those curves reach out past
+        // the sides of the active tab, and a neighboring tab's hover
+        // background must draw over them, not be cut into by them
+        let zindex = computed.zindex.saturating_sub(1);
         let mut below = vec![];
 
         let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color| {
@@ -1156,9 +1222,16 @@ impl crate::TermWindow {
         };
 
         let active = find_active_tab(computed).map(|tab| (tab.border_rect, tab.zindex));
-        // Curved pieces: position, shape, color, and whether they go on top
-        // of the others
-        let mut curves: Vec<(f32, f32, &'static [Poly], window::color::LinearRgba, bool)> = vec![];
+        // Curved pieces: position, size, shape, color, and the layer they
+        // go on
+        let mut curves: Vec<(
+            f32,
+            f32,
+            f32,
+            &'static [Poly],
+            window::color::LinearRgba,
+            CurveLayer,
+        )> = vec![];
         let mut above = vec![];
         let mut mask_zindex = zindex;
         match active {
@@ -1166,11 +1239,15 @@ impl crate::TermWindow {
             Some((tab, tab_zindex)) => {
                 // Above the tab, so that its corners get rounded off
                 mask_zindex = tab_zindex.saturating_add(1);
+                // r rounds off the tab's own corners, and f is the radius
+                // of the curves that join its base to the pane, which
+                // mustn't be taller than the tab's side
                 let r = radius;
+                let f = flare_radius.min(tab.height() - r).max(0.);
                 let (x0, x1) = (tab.min_x(), tab.max_x());
                 // Either side of the tab and its curves
-                rect(bar.min_x(), bar.min_y(), x0 - r, bar.max_y(), bar_bg);
-                rect(x1 + r, bar.min_y(), bar.max_x(), bar.max_y(), bar_bg);
+                rect(bar.min_x(), bar.min_y(), x0 - f, bar.max_y(), bar_bg);
+                rect(x1 + f, bar.min_y(), bar.max_x(), bar.max_y(), bar_bg);
 
                 // A faint highlight along the tab's outer edge, fading out
                 // down its sides, as if light is catching its rim
@@ -1191,32 +1268,62 @@ impl crate::TermWindow {
                     // The tab hangs from the top of the tab bar, joining
                     // the pane above it
                     let (y0, y1) = (bar.min_y(), tab.max_y());
-                    rect(x0 - r, y1, x1 + r, bar.max_y(), bar_bg);
-                    rect(x0 - r, y0 + r, x0, y1, bar_bg);
-                    rect(x1, y0 + r, x1 + r, y1, bar_bg);
+                    rect(x0 - f, y1, x1 + f, bar.max_y(), bar_bg);
+                    rect(x0 - f, y0 + f, x0, y1, bar_bg);
+                    rect(x1, y0 + f, x1 + f, y1, bar_bg);
                     // Extend the tab to the edge of the tab bar
                     rect(x0, y0, x1, tab.min_y(), pane_bg);
                     // Under the curves
-                    rect(x0 - r, y0, x0, y0 + r, pane_bg);
-                    rect(x1, y0, x1 + r, y0 + r, pane_bg);
+                    rect(x0 - f, y0, x0, y0 + f, pane_bg);
+                    rect(x1, y0, x1 + f, y0 + f, pane_bg);
                     curves.extend([
-                        (x0 - r, y0, TOP_RIGHT_ROUNDED_CORNER, bar_bg, false),
-                        (x1, y0, TOP_LEFT_ROUNDED_CORNER, bar_bg, false),
-                        (x0, y1 - r, SQUARE_MINUS_TOP_RIGHT_DISC, bar_bg, false),
-                        (x1 - r, y1 - r, SQUARE_MINUS_TOP_LEFT_DISC, bar_bg, false),
+                        (
+                            x0 - f,
+                            y0,
+                            f,
+                            TOP_RIGHT_ROUNDED_CORNER,
+                            bar_bg,
+                            CurveLayer::Under,
+                        ),
+                        (
+                            x1,
+                            y0,
+                            f,
+                            TOP_LEFT_ROUNDED_CORNER,
+                            bar_bg,
+                            CurveLayer::Under,
+                        ),
                         (
                             x0,
                             y1 - r,
-                            rim_ring(RimCorner::BottomLeft, r),
-                            highlight,
-                            true,
+                            r,
+                            SQUARE_MINUS_TOP_RIGHT_DISC,
+                            bar_bg,
+                            CurveLayer::Mask,
                         ),
                         (
                             x1 - r,
                             y1 - r,
+                            r,
+                            SQUARE_MINUS_TOP_LEFT_DISC,
+                            bar_bg,
+                            CurveLayer::Mask,
+                        ),
+                        (
+                            x0,
+                            y1 - r,
+                            r,
+                            rim_ring(RimCorner::BottomLeft, r),
+                            highlight,
+                            CurveLayer::OnTop,
+                        ),
+                        (
+                            x1 - r,
+                            y1 - r,
+                            r,
                             rim_ring(RimCorner::BottomRight, r),
                             highlight,
-                            true,
+                            CurveLayer::OnTop,
                         ),
                     ]);
                     edge(x0 + r, y1 - 1., x1 - x0 - 2. * r, 1., 1.);
@@ -1229,24 +1336,60 @@ impl crate::TermWindow {
                     }
                 } else {
                     let (y0, y1) = (tab.min_y(), bar.max_y());
-                    rect(x0 - r, bar.min_y(), x1 + r, y0, bar_bg);
-                    rect(x0 - r, y0, x0, y1 - r, bar_bg);
-                    rect(x1, y0, x1 + r, y1 - r, bar_bg);
+                    rect(x0 - f, bar.min_y(), x1 + f, y0, bar_bg);
+                    rect(x0 - f, y0, x0, y1 - f, bar_bg);
+                    rect(x1, y0, x1 + f, y1 - f, bar_bg);
                     rect(x0, tab.max_y(), x1, y1, pane_bg);
-                    rect(x0 - r, y1 - r, x0, y1, pane_bg);
-                    rect(x1, y1 - r, x1 + r, y1, pane_bg);
+                    rect(x0 - f, y1 - f, x0, y1, pane_bg);
+                    rect(x1, y1 - f, x1 + f, y1, pane_bg);
                     curves.extend([
-                        (x0 - r, y1 - r, BOTTOM_RIGHT_ROUNDED_CORNER, bar_bg, false),
-                        (x1, y1 - r, BOTTOM_LEFT_ROUNDED_CORNER, bar_bg, false),
-                        (x0, y0, SQUARE_MINUS_BOTTOM_RIGHT_DISC, bar_bg, false),
-                        (x1 - r, y0, SQUARE_MINUS_BOTTOM_LEFT_DISC, bar_bg, false),
-                        (x0, y0, rim_ring(RimCorner::TopLeft, r), highlight, true),
+                        (
+                            x0 - f,
+                            y1 - f,
+                            f,
+                            BOTTOM_RIGHT_ROUNDED_CORNER,
+                            bar_bg,
+                            CurveLayer::Under,
+                        ),
+                        (
+                            x1,
+                            y1 - f,
+                            f,
+                            BOTTOM_LEFT_ROUNDED_CORNER,
+                            bar_bg,
+                            CurveLayer::Under,
+                        ),
+                        (
+                            x0,
+                            y0,
+                            r,
+                            SQUARE_MINUS_BOTTOM_RIGHT_DISC,
+                            bar_bg,
+                            CurveLayer::Mask,
+                        ),
                         (
                             x1 - r,
                             y0,
+                            r,
+                            SQUARE_MINUS_BOTTOM_LEFT_DISC,
+                            bar_bg,
+                            CurveLayer::Mask,
+                        ),
+                        (
+                            x0,
+                            y0,
+                            r,
+                            rim_ring(RimCorner::TopLeft, r),
+                            highlight,
+                            CurveLayer::OnTop,
+                        ),
+                        (
+                            x1 - r,
+                            y0,
+                            r,
                             rim_ring(RimCorner::TopRight, r),
                             highlight,
-                            true,
+                            CurveLayer::OnTop,
                         ),
                     ]);
                     edge(x0 + r, y0, x1 - x0 - 2. * r, 1., 1.);
@@ -1261,15 +1404,16 @@ impl crate::TermWindow {
             }
         }
 
-        for (x, y, poly, color, on_top) in curves {
+        let mut under = vec![];
+        for (x, y, size, poly, color, layer) in curves {
             let element = Element::new(
                 font,
                 ElementContent::Poly {
                     line_width: 1,
                     poly: SizedPoly {
                         poly,
-                        width: Dimension::Pixels(radius),
-                        height: Dimension::Pixels(radius),
+                        width: Dimension::Pixels(size),
+                        height: Dimension::Pixels(size),
                     },
                 },
             )
@@ -1283,12 +1427,22 @@ impl crate::TermWindow {
                 x - piece.bounds.min_x(),
                 y - piece.bounds.min_y(),
             ));
-            piece.zindex = if on_top {
-                mask_zindex.saturating_add(1)
-            } else {
-                mask_zindex
-            };
-            above.push(piece);
+            match layer {
+                CurveLayer::Under => {
+                    // Drawn after the background rectangles on the same
+                    // layer, so over them
+                    piece.zindex = zindex;
+                    under.push(piece);
+                }
+                CurveLayer::Mask => {
+                    piece.zindex = mask_zindex;
+                    above.push(piece);
+                }
+                CurveLayer::OnTop => {
+                    piece.zindex = mask_zindex.saturating_add(1);
+                    above.push(piece);
+                }
+            }
         }
         // Keep the highlight above the curves that round the tab off
         above.sort_by_key(|piece| piece.zindex);
@@ -1296,11 +1450,23 @@ impl crate::TermWindow {
         if let ComputedElementContent::Children(kids) = &mut computed.content {
             // The background goes ahead of everything else, so that the
             // tabs draw over it, and the curves after it
+            below.extend(under);
             kids.splice(0..0, below);
             kids.extend(above);
         }
         Ok(())
     }
+}
+
+/// Where a curved piece painted by paint_tab_bar_around_active_tab goes
+#[derive(Clone, Copy)]
+enum CurveLayer {
+    /// Beneath the tabs, with the tab bar's background
+    Under,
+    /// Over the active tab, to round off its corners
+    Mask,
+    /// Over the masks
+    OnTop,
 }
 
 fn find_active_tab(element: &ComputedElement) -> Option<&ComputedElement> {
