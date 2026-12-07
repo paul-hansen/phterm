@@ -257,6 +257,8 @@ As features stabilize some brief notes about them will accumulate here.
   so after enough windows had come and gone (such as by tearing tabs off
   into windows of their own and dropping them back), new windows failed to
   open with `EGL CreateWindowSurface: BAD_ALLOC`.
+* When a window fails to open, the tabs that were to go in it are moved
+  into another window, rather than being closed.
 * Wayland: windows with `RESIZE` but not `TITLE` in `window_decorations`,
   such as `"INTEGRATED_BUTTONS|RESIZE"`, couldn't be resized, as they had
   neither a server side decoration nor WezTerm's own window frame. They now

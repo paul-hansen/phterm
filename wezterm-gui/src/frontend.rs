@@ -444,7 +444,13 @@ impl GuiFrontEnd {
                 if let Err(err) = TermWindow::new_window(mux_window_id).await {
                     log::error!("Failed to create window: {:#}", err);
                     let mux = Mux::get();
-                    mux.kill_window(mux_window_id);
+                    // Rather than closing the tabs that were to go in it,
+                    // which may have been moved there from another window
+                    // (eg: by tearing a tab off), put them in a window that
+                    // we do have
+                    if !rehome_tabs(mux_window_id) {
+                        mux.kill_window(mux_window_id);
+                    }
                     front_end()
                         .spawned_mux_window
                         .borrow_mut()
@@ -587,4 +593,52 @@ pub fn try_new() -> Result<Rc<GuiFrontEnd>, Error> {
         .replace(config_subscription);
 
     Ok(front_end)
+}
+
+/// Move the tabs of a mux window that couldn't be given a GUI window into
+/// one that has one, preferably in the same workspace. Returns false if
+/// there is no such window.
+fn rehome_tabs(mux_window_id: MuxWindowId) -> bool {
+    let mux = Mux::get();
+    let workspace = match mux.get_window(mux_window_id) {
+        Some(window) => window.get_workspace().to_string(),
+        None => return false,
+    };
+    let candidates: Vec<MuxWindowId> = front_end()
+        .gui_windows()
+        .into_iter()
+        .map(|gui| gui.mux_window_id)
+        .filter(|&id| id != mux_window_id)
+        .collect();
+    let target = candidates
+        .iter()
+        .copied()
+        .find(|&id| {
+            mux.get_window(id)
+                .map(|w| w.get_workspace() == workspace)
+                .unwrap_or(false)
+        })
+        .or_else(|| candidates.first().copied());
+    let Some(target) = target else {
+        return false;
+    };
+
+    let tabs = {
+        let Some(mut window) = mux.get_window_mut(mux_window_id) else {
+            return false;
+        };
+        let mut tabs = vec![];
+        while window.count_tabs() > 0 {
+            tabs.push(window.remove_tab_idx(0));
+        }
+        tabs
+    };
+    for tab in tabs {
+        log::warn!("Moving tab {} into window {target} instead", tab.tab_id());
+        if let Err(err) = mux.add_tab_to_window(&tab, target) {
+            log::error!("Failed to move tab {}: {err:#}", tab.tab_id());
+        }
+    }
+    mux.prune_dead_windows();
+    true
 }
