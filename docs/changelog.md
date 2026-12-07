@@ -253,6 +253,10 @@ As features stabilize some brief notes about them will accumulate here.
   `kitten icat --unicode-placeholder`.
 
 #### Fixed
+* Wayland: closed windows were never freed, along with their GPU surfaces,
+  so after enough windows had come and gone (such as by tearing tabs off
+  into windows of their own and dropping them back), new windows failed to
+  open with `EGL CreateWindowSurface: BAD_ALLOC`.
 * Wayland: windows with `RESIZE` but not `TITLE` in `window_decorations`,
   such as `"INTEGRATED_BUTTONS|RESIZE"`, couldn't be resized, as they had
   neither a server side decoration nor WezTerm's own window frame. They now

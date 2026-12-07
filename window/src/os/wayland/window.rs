@@ -426,8 +426,20 @@ impl WindowOps for WaylandWindow {
     }
 
     fn close(&self) {
-        WaylandConnection::with_window_inner(self.0, |inner| {
+        let window_id = self.0;
+        WaylandConnection::with_window_inner(window_id, move |inner| {
             inner.close();
+            // Forget the window, so that it is dropped, and with it its EGL
+            // surface and GL context, once this is done with it. Kept, they
+            // hold on to GPU memory and file descriptors, and after enough
+            // windows have come and gone (such as by tearing tabs off into
+            // windows of their own) the driver can't create new surfaces.
+            let conn = Connection::get().unwrap().wayland();
+            conn.wayland_state
+                .borrow()
+                .windows
+                .borrow_mut()
+                .remove(&window_id);
             Ok(())
         });
     }
