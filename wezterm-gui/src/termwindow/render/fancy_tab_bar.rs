@@ -837,10 +837,11 @@ impl crate::TermWindow {
         };
         anim.update_tabs(&tab_entries, active_id, hovered_id);
         let animating = anim.enabled();
-        // With connect_active_tab_to_pane, while the active tab's shape
-        // slides over from the previous active tab, it is painted by
-        // paint_tab_bar_around_active_tab rather than by the tab itself
-        let bubble_moving = connected && anim.bubble_moving();
+        // How active each live tab looks, by tab_idx. With
+        // connect_active_tab_to_pane and animations on, the shape of a tab
+        // that is (or is becoming, or was) active is painted by
+        // paint_tab_bar_around_active_tab rather than by the tab itself.
+        let mut active_levels: HashMap<usize, (f32, f32)> = HashMap::new();
         let show_close = self.config.show_close_tab_button_in_tabs;
         let close_width = if show_close {
             measure(&make_x_button(&font, &metrics, &colors, 0, false, false))?
@@ -954,6 +955,10 @@ impl crate::TermWindow {
                                 TabBarItem::Tab { active: true, .. } => 1.,
                                 _ => 0.,
                             },
+                            connected: match item.item {
+                                TabBarItem::Tab { active: true, .. } => 1.,
+                                _ => 0.,
+                            },
                             ..TabLook::STILL
                         },
                     };
@@ -976,6 +981,9 @@ impl crate::TermWindow {
                 TabBarItem::Tab { tab_idx, active } => (tab_idx, active),
                 _ => unreachable!(),
             };
+            if !ghost {
+                active_levels.insert(tab_idx, (look.connected, look.active));
+            }
             if !ghost && drop_index == Some(tab_idx) {
                 left_eles.push(drop_marker_element(&font, &colors, tab_vertical_alignment));
             }
@@ -999,7 +1007,7 @@ impl crate::TermWindow {
                 if let Some(hover) = &inactive.hover_colors {
                     inactive_colors = mix_colors(&inactive_colors, hover, look.hover);
                 }
-                if bubble_moving {
+                if connected {
                     // paint_tab_bar_around_active_tab paints it instead
                     active_colors.bg = LinearRgba::TRANSPARENT.into();
                     active_colors.border = BorderColor::new(LinearRgba::TRANSPARENT);
@@ -1180,14 +1188,31 @@ impl crate::TermWindow {
 
         if connected {
             let radius = corner_size.evaluate_as_pixels(layout_context.width);
-            let active = find_active_tab(&computed).map(|tab| (tab.border_rect, tab.zindex));
-            let bubble = anim
-                .bubble(active.map(|(rect, _)| rect))
-                .zip(active.map(|(_, zindex)| zindex));
+            // Every tab that looks at all active, which is more than one
+            // while the active tab changes: each one's base reaches down
+            // to the pane, or draws back from it, in its own place
+            let mut shapes = vec![];
+            for_each_tab(&mut computed, &mut |tab, tab_idx| {
+                let (level, color) = match active_levels.get(&tab_idx) {
+                    Some(levels) => *levels,
+                    None => match tab.item_type {
+                        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. })) => (1., 1.),
+                        _ => (0., 0.),
+                    },
+                };
+                if level > 0. || color > 0. {
+                    shapes.push(ActiveShape {
+                        rect: tab.border_rect,
+                        zindex: tab.zindex,
+                        level: level.clamp(0., 1.),
+                        color: color.clamp(0., 1.),
+                    });
+                }
+            });
             self.paint_tab_bar_around_active_tab(
                 &mut computed,
-                bubble,
-                bubble_moving,
+                &shapes,
+                animating,
                 &layout_context,
                 &font,
                 radius,
@@ -1556,22 +1581,16 @@ fn drop_marker_element(
 
 impl crate::TermWindow {
     /// With connect_active_tab_to_pane, paint the tab bar's background
-    /// everywhere except for the active tab and the curves at its base,
-    /// and fill those with `pane_bg`, so that the active tab looks like part
-    /// of the pane. The tab bar's background is never painted under the
-    /// pane colored areas: with a translucent window, painting the pane's
-    /// color over the tab bar's would make the active tab darker than the
-    /// pane.
-    ///
-    /// The rounded corners are made by painting curved pieces of the
-    /// (normally opaque) tab bar background over square pane colored areas,
-    /// so that there's only one antialiased edge along each curve, and no
-    /// seam where two would meet.
+    /// around the tabs in `shapes`, joining each one to the pane in
+    /// proportion to its level: at 1 the tab runs into the pane and its
+    /// base flares out to meet it, and at 0 it's a pill floating the gap
+    /// between tabs above the pane, with nothing painted for it. With
+    /// `fill`, the tabs' own backgrounds are left to be painted here.
     fn paint_tab_bar_around_active_tab(
         &self,
         computed: &mut ComputedElement,
-        active: Option<(window::RectF, i8)>,
-        fill_tab: bool,
+        shapes: &[ActiveShape],
+        fill: bool,
         layout_context: &LayoutContext,
         font: &Rc<LoadedFont>,
         radius: f32,
@@ -1586,9 +1605,32 @@ impl crate::TermWindow {
         // the sides of the active tab, and a neighboring tab's hover
         // background must draw over them, not be cut into by them
         let zindex = computed.zindex.saturating_sub(1);
+        // Everything is worked out as if the tab bar is above the pane,
+        // with the pane at the bottom of the tab bar, and mirrored when
+        // the tab bar is at the bottom
+        let at_bottom = self.config.tab_bar_at_bottom;
+        let flip = move |y: f32| {
+            if at_bottom {
+                bar.min_y() + bar.max_y() - y
+            } else {
+                y
+            }
+        };
+        let pick = move |top: &'static [Poly], bottom: &'static [Poly]| {
+            if at_bottom {
+                bottom
+            } else {
+                top
+            }
+        };
         let mut below = vec![];
 
         let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color| {
+            let (y0, y1) = if at_bottom {
+                (flip(y1), flip(y0))
+            } else {
+                (y0, y1)
+            };
             let (x0, x1) = (x0.max(bar.min_x()), x1.min(bar.max_x()));
             let (y0, y1) = (y0.max(bar.min_y()), y1.min(bar.max_y()));
             if x1 > x0 && y1 > y0 {
@@ -1600,8 +1642,8 @@ impl crate::TermWindow {
             }
         };
 
-        // Curved pieces: position, size, shape, color, and the layer they
-        // go on
+        // Curved pieces: position (of the top left corner, before any
+        // mirroring), size, shape, color, and the layer they go on
         let mut curves: Vec<(
             f32,
             f32,
@@ -1611,183 +1653,169 @@ impl crate::TermWindow {
             CurveLayer,
         )> = vec![];
         let mut above = vec![];
-        let mut mask_zindex = zindex;
-        match active {
-            None => rect(bar.min_x(), bar.min_y(), bar.max_x(), bar.max_y(), bar_bg),
-            Some((tab, tab_zindex)) => {
-                // Above the tab, so that its corners get rounded off
-                mask_zindex = tab_zindex.saturating_add(1);
-                // r rounds off the tab's own corners, and f is the radius
-                // of the curves that join its base to the pane, which
-                // mustn't be taller than the tab's side
-                let r = radius;
-                let f = flare_radius.min(tab.height() - r).max(0.);
-                let (x0, x1) = (tab.min_x(), tab.max_x());
-                if fill_tab {
-                    // The tab is see-through while its shape moves
-                    rect(x0, tab.min_y(), x1, tab.max_y(), pane_bg);
-                }
-                // Either side of the tab and its curves
-                rect(bar.min_x(), bar.min_y(), x0 - f, bar.max_y(), bar_bg);
-                rect(x1 + f, bar.min_y(), bar.max_x(), bar.max_y(), bar_bg);
+        // Above the tabs, so that their corners get rounded off
+        let mask_zindex = shapes
+            .iter()
+            .map(|shape| shape.zindex.saturating_add(1))
+            .max()
+            .unwrap_or(zindex);
+        let mut edge = |x: f32, y: f32, w: f32, h: f32, color: window::color::LinearRgba| {
+            if w > 0. && h > 0. {
+                let y = if at_bottom { flip(y + h) } else { y };
+                above.push(filled_rect(
+                    euclid::rect(x, y, w, h),
+                    color,
+                    mask_zindex.saturating_add(1),
+                ));
+            }
+        };
+        const FADE_STEPS: usize = 8;
 
-                // A faint highlight along the tab's outer edge, fading out
-                // down its sides, as if light is catching its rim
-                let mut edge = |x: f32, y: f32, w: f32, h: f32, alpha: f32| {
-                    if w > 0. && h > 0. {
-                        let mut piece = filled_rect(
-                            euclid::rect(x, y, w, h),
-                            highlight.mul_alpha(alpha),
-                            mask_zindex.saturating_add(1),
-                        );
-                        piece.zindex = mask_zindex.saturating_add(1);
-                        above.push(piece);
-                    }
-                };
-                const FADE_STEPS: usize = 8;
+        let (top, base) = (bar.min_y(), bar.max_y());
+        let gap = (flare_radius - radius).max(0.);
+        let mut shapes = shapes.to_vec();
+        shapes.sort_by(|a, b| a.rect.min_x().total_cmp(&b.rect.min_x()));
+        // The tab bar between the shapes
+        let mut cursor = bar.min_x();
+        let mut placed = vec![];
+        for shape in &shapes {
+            let tab = shape.rect;
+            let c = shape.level.clamp(0., 1.);
+            let r = radius;
+            // The side of the tab away from the pane, which stays put
+            let y0 = if at_bottom {
+                flip(tab.max_y())
+            } else {
+                tab.min_y()
+            };
+            // f is the radius of the curves that join the tab's base to
+            // the pane, which mustn't be taller than the tab's side. It's
+            // kept to whole pixels while it grows or shrinks, so that the
+            // pieces painted either side of its edge meet without a seam.
+            let f = (flare_radius.min(base - y0 - r).max(0.) * c).round();
+            let (x0, x1) = (tab.min_x(), tab.max_x());
+            rect(cursor, top, x0 - f, base, bar_bg);
+            cursor = cursor.max(x1 + f);
+            placed.push((shape.clone(), y0, f));
+        }
+        rect(cursor, top, bar.max_x(), base, bar_bg);
 
-                if self.config.tab_bar_at_bottom {
-                    // The tab hangs from the top of the tab bar, joining
-                    // the pane above it
-                    let (y0, y1) = (bar.min_y(), tab.max_y());
-                    rect(x0 - f, y1, x1 + f, bar.max_y(), bar_bg);
-                    rect(x0 - f, y0 + f, x0, y1, bar_bg);
-                    rect(x1, y0 + f, x1 + f, y1, bar_bg);
-                    // Extend the tab to the edge of the tab bar
-                    rect(x0, y0, x1, tab.min_y(), pane_bg);
-                    // Under the curves
-                    rect(x0 - f, y0, x0, y0 + f, pane_bg);
-                    rect(x1, y0, x1 + f, y0 + f, pane_bg);
-                    curves.extend([
-                        (
-                            x0 - f,
-                            y0,
-                            f,
-                            TOP_RIGHT_ROUNDED_CORNER,
-                            bar_bg,
-                            CurveLayer::Under,
-                        ),
-                        (
-                            x1,
-                            y0,
-                            f,
-                            TOP_LEFT_ROUNDED_CORNER,
-                            bar_bg,
-                            CurveLayer::Under,
-                        ),
-                        (
-                            x0,
-                            y1 - r,
-                            r,
-                            SQUARE_MINUS_TOP_RIGHT_DISC,
-                            bar_bg,
-                            CurveLayer::Mask,
-                        ),
-                        (
-                            x1 - r,
-                            y1 - r,
-                            r,
-                            SQUARE_MINUS_TOP_LEFT_DISC,
-                            bar_bg,
-                            CurveLayer::Mask,
-                        ),
-                        (
-                            x0,
-                            y1 - r,
-                            r,
-                            rim_ring(RimCorner::BottomLeft, r),
-                            highlight,
-                            CurveLayer::OnTop,
-                        ),
-                        (
-                            x1 - r,
-                            y1 - r,
-                            r,
-                            rim_ring(RimCorner::BottomRight, r),
-                            highlight,
-                            CurveLayer::OnTop,
-                        ),
-                    ]);
-                    edge(x0 + r, y1 - 1., x1 - x0 - 2. * r, 1., 1.);
-                    let fade = (y1 - y0 - r) * 0.6 / FADE_STEPS as f32;
-                    for step in 0..FADE_STEPS {
-                        let alpha = 1. - (step as f32 + 0.5) / FADE_STEPS as f32;
-                        let y = y1 - r - fade * (step + 1) as f32;
-                        edge(x0, y, 1., fade, alpha);
-                        edge(x1 - 1., y, 1., fade, alpha);
-                    }
-                } else {
-                    let (y0, y1) = (tab.min_y(), bar.max_y());
-                    rect(x0 - f, bar.min_y(), x1 + f, y0, bar_bg);
-                    rect(x0 - f, y0, x0, y1 - f, bar_bg);
-                    rect(x1, y0, x1 + f, y1 - f, bar_bg);
-                    rect(x0, tab.max_y(), x1, y1, pane_bg);
-                    rect(x0 - f, y1 - f, x0, y1, pane_bg);
-                    rect(x1, y1 - f, x1 + f, y1, pane_bg);
-                    curves.extend([
-                        (
-                            x0 - f,
-                            y1 - f,
-                            f,
-                            BOTTOM_RIGHT_ROUNDED_CORNER,
-                            bar_bg,
-                            CurveLayer::Under,
-                        ),
-                        (
-                            x1,
-                            y1 - f,
-                            f,
-                            BOTTOM_LEFT_ROUNDED_CORNER,
-                            bar_bg,
-                            CurveLayer::Under,
-                        ),
-                        (
-                            x0,
-                            y0,
-                            r,
-                            SQUARE_MINUS_BOTTOM_RIGHT_DISC,
-                            bar_bg,
-                            CurveLayer::Mask,
-                        ),
-                        (
-                            x1 - r,
-                            y0,
-                            r,
-                            SQUARE_MINUS_BOTTOM_LEFT_DISC,
-                            bar_bg,
-                            CurveLayer::Mask,
-                        ),
-                        (
-                            x0,
-                            y0,
-                            r,
-                            rim_ring(RimCorner::TopLeft, r),
-                            highlight,
-                            CurveLayer::OnTop,
-                        ),
-                        (
-                            x1 - r,
-                            y0,
-                            r,
-                            rim_ring(RimCorner::TopRight, r),
-                            highlight,
-                            CurveLayer::OnTop,
-                        ),
-                    ]);
-                    edge(x0 + r, y0, x1 - x0 - 2. * r, 1., 1.);
-                    let fade = (y1 - y0 - r) * 0.6 / FADE_STEPS as f32;
-                    for step in 0..FADE_STEPS {
-                        let alpha = 1. - (step as f32 + 0.5) / FADE_STEPS as f32;
-                        let y = y0 + r + fade * step as f32;
-                        edge(x0, y, 1., fade, alpha);
-                        edge(x1 - 1., y, 1., fade, alpha);
-                    }
-                }
+        for (shape, y0, f) in placed {
+            let tab = shape.rect;
+            let c = shape.level.clamp(0., 1.);
+            let r = radius;
+            let (x0, x1) = (tab.min_x(), tab.max_x());
+            // The tab's base reaches down from where a pill's would be to
+            // the pane, while the round corners of a pill's base turn into
+            // the flared curves that join it to the pane
+            let y1 = (base - gap * (1. - c)).round();
+            let rb = (r * (1. - c)).round();
+            let color = mix_linear(bar_bg, pane_bg, shape.color);
+
+            rect(x0 - f, top, x1 + f, y0, bar_bg);
+            rect(x0 - f, y0, x0, y1 - f, bar_bg);
+            rect(x1, y0, x1 + f, y1 - f, bar_bg);
+            rect(x0 - f, y1, x1 + f, base, bar_bg);
+            if fill {
+                rect(x0, y0, x1, y1, color);
+            }
+            if f >= 1. {
+                // Under the curves
+                rect(x0 - f, y1 - f, x0, y1, color);
+                rect(x1, y1 - f, x1 + f, y1, color);
+                curves.extend([
+                    (
+                        x0 - f,
+                        y1 - f,
+                        f,
+                        pick(BOTTOM_RIGHT_ROUNDED_CORNER, TOP_RIGHT_ROUNDED_CORNER),
+                        bar_bg,
+                        CurveLayer::Under,
+                    ),
+                    (
+                        x1,
+                        y1 - f,
+                        f,
+                        pick(BOTTOM_LEFT_ROUNDED_CORNER, TOP_LEFT_ROUNDED_CORNER),
+                        bar_bg,
+                        CurveLayer::Under,
+                    ),
+                ]);
+            }
+            if rb >= 1. {
+                curves.extend([
+                    (
+                        x0,
+                        y1 - rb,
+                        rb,
+                        pick(SQUARE_MINUS_TOP_RIGHT_DISC, SQUARE_MINUS_BOTTOM_RIGHT_DISC),
+                        bar_bg,
+                        CurveLayer::Mask,
+                    ),
+                    (
+                        x1 - rb,
+                        y1 - rb,
+                        rb,
+                        pick(SQUARE_MINUS_TOP_LEFT_DISC, SQUARE_MINUS_BOTTOM_LEFT_DISC),
+                        bar_bg,
+                        CurveLayer::Mask,
+                    ),
+                ]);
+            }
+            let (rim_left, rim_right) = if at_bottom {
+                (RimCorner::BottomLeft, RimCorner::BottomRight)
+            } else {
+                (RimCorner::TopLeft, RimCorner::TopRight)
+            };
+            let rim = highlight.mul_alpha(shape.color);
+            curves.extend([
+                (
+                    x0,
+                    y0,
+                    r,
+                    pick(SQUARE_MINUS_BOTTOM_RIGHT_DISC, SQUARE_MINUS_TOP_RIGHT_DISC),
+                    bar_bg,
+                    CurveLayer::Mask,
+                ),
+                (
+                    x1 - r,
+                    y0,
+                    r,
+                    pick(SQUARE_MINUS_BOTTOM_LEFT_DISC, SQUARE_MINUS_TOP_LEFT_DISC),
+                    bar_bg,
+                    CurveLayer::Mask,
+                ),
+                (x0, y0, r, rim_ring(rim_left, r), rim, CurveLayer::OnTop),
+                (
+                    x1 - r,
+                    y0,
+                    r,
+                    rim_ring(rim_right, r),
+                    rim,
+                    CurveLayer::OnTop,
+                ),
+            ]);
+
+            // A faint highlight along the tab's outer edge, fading out
+            // down its sides, as if light is catching its rim
+            edge(x0 + r, y0, x1 - x0 - 2. * r, 1., rim);
+            let fade = (y1 - y0 - r) * 0.6 / FADE_STEPS as f32;
+            for step in 0..FADE_STEPS {
+                let alpha = 1. - (step as f32 + 0.5) / FADE_STEPS as f32;
+                let y = y0 + r + fade * step as f32;
+                edge(x0, y, 1., fade, rim.mul_alpha(alpha));
+                edge(x1 - 1., y, 1., fade, rim.mul_alpha(alpha));
             }
         }
 
         let mut under = vec![];
         for (x, y, size, poly, color, layer) in curves {
+            // A piece that rounds down to nothing can't be drawn: the glyph
+            // cache can't make an empty image for it. Pieces get this small
+            // while the curves grow or shrink as the active tab changes.
+            if size < 1. {
+                continue;
+            }
             let element = Element::new(
                 font,
                 ElementContent::Poly {
@@ -1805,6 +1833,7 @@ impl crate::TermWindow {
                 text: color.into(),
             });
             let mut piece = self.compute_element(layout_context, &element)?;
+            let y = if at_bottom { flip(y + size) } else { y };
             piece.translate(euclid::vec2(
                 x - piece.bounds.min_x(),
                 y - piece.bounds.min_y(),
@@ -1851,17 +1880,26 @@ enum CurveLayer {
     OnTop,
 }
 
-fn find_active_tab(element: &ComputedElement) -> Option<&ComputedElement> {
-    if matches!(
-        element.item_type,
-        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. }))
-    ) {
-        return Some(element);
-    }
-    match &element.content {
-        ComputedElementContent::Children(kids) => kids.iter().find_map(find_active_tab),
-        _ => None,
-    }
+/// A tab painted by paint_tab_bar_around_active_tab, and how active it
+/// looks, each from 0 to 1
+#[derive(Clone)]
+struct ActiveShape {
+    rect: window::RectF,
+    zindex: i8,
+    /// How far its base reaches down to join the pane
+    level: f32,
+    /// How far its color has changed from the tab bar's to the pane's
+    color: f32,
+}
+
+/// Mix `a` with `amount` of `b`
+fn mix_linear(
+    a: window::color::LinearRgba,
+    b: window::color::LinearRgba,
+    amount: f32,
+) -> window::color::LinearRgba {
+    let m = |a: f32, b: f32| a + (b - a) * amount;
+    window::color::LinearRgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
 }
 
 /// A plain rectangle filled with `color`

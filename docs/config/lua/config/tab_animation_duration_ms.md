@@ -18,10 +18,11 @@ to animate changes to its tabs:
   [MoveTab](../keyassignment/MoveTab.md), and tabs scrolled into view when
   there are too many to fit, slide to their new places, as does a dragged tab
   when it is let go;
-* when another tab is activated, the tabs' colors fade between the active and
-  inactive styles, and with
-  [connect_active_tab_to_pane](connect_active_tab_to_pane.md), the active
-  tab's shape slides over from the previously active tab;
+* when another tab is activated, in half the time, the tabs' colors fade
+  between the active and inactive styles, and with
+  [connect_active_tab_to_pane](connect_active_tab_to_pane.md), the tab being
+  left draws back up from the pane while the newly active tab reaches down to
+  join it;
 * an inactive tab's hover highlight fades in and out, in half the time.
 
 Set it to `0` to turn the animations off. They are also off when

@@ -14,14 +14,14 @@
 //!   scrolled, or when a tab that was being dragged is let go, slides from
 //!   where it was shown to its new place.
 //! * the colors of the tabs fade between the active and inactive styles,
-//!   and with connect_active_tab_to_pane, the active tab's shape slides
-//!   over from the previously active tab.
+//!   and with connect_active_tab_to_pane, the newly active tab's base
+//!   reaches down to join the pane while the previously active tab's
+//!   draws back up, each in its own place.
 //! * a tab's hover background fades in and out.
 use crate::tabbar::TabEntry;
 use mux::tab::TabId;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
-use window::RectF;
 
 /// The fraction of the way through an animation at `now`
 fn progress(start: Instant, now: Instant, duration: Duration) -> f32 {
@@ -41,14 +41,15 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-pub fn lerp_rect(a: RectF, b: RectF, t: f32) -> RectF {
-    euclid::rect(
-        lerp(a.min_x(), b.min_x(), t),
-        lerp(a.min_y(), b.min_y(), t),
-        lerp(a.width(), b.width(), t),
-        lerp(a.height(), b.height(), t),
-    )
-}
+/// Switching tabs takes this much less time than tabs opening, closing
+/// and moving: it follows a click, which wants a quick answer
+const SWITCH_DIVISOR: u32 = 2;
+/// The part of switching tabs that the newly active tab takes to join the
+/// pane
+const CONNECT_PART: f32 = 0.4;
+/// The part of switching tabs that the tab being left takes to let go of
+/// the pane
+const DISCONNECT_PART: f32 = 0.2;
 
 /// A value that eases towards a target whenever the target changes
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +71,18 @@ impl Level {
     fn value(&self, now: Instant, duration: Duration) -> f32 {
         match self.start {
             Some(start) => lerp(self.from, self.to, ease_out(progress(start, now, duration))),
+            None => self.to,
+        }
+    }
+
+    /// Like value, but eased over just the first `part` of the duration,
+    /// so that it gets to its target early
+    fn value_by(&self, now: Instant, duration: Duration, part: f32) -> f32 {
+        match self.start {
+            Some(start) => {
+                let t = (progress(start, now, duration) / part).min(1.);
+                lerp(self.from, self.to, ease_out(t))
+            }
             None => self.to,
         }
     }
@@ -132,6 +145,13 @@ pub struct TabLook {
     pub opacity: f32,
     /// How active the tab looks, from 0 to 1, while it changes
     pub active: f32,
+    /// With connect_active_tab_to_pane, how far the tab's base reaches
+    /// down to join the pane, from 0 to 1. This runs ahead of `active`, so
+    /// that the tab being left lets go of the pane straight away and the
+    /// tab being activated joins it soon after, while their colors take
+    /// the whole time to change: there's never a moment when the two look
+    /// alike.
+    pub connected: f32,
     pub hover: f32,
 }
 
@@ -140,6 +160,7 @@ impl TabLook {
         scale: 1.,
         opacity: 1.,
         active: 0.,
+        connected: 0.,
         hover: 0.,
     };
 }
@@ -165,11 +186,6 @@ pub struct TabAnimator {
     /// The window width and cell width that the last frame was laid out
     /// for; when they change, the layout snaps to its new size
     layout_key: (usize, isize),
-    /// The active tab's outline in the last frame, and the start of an
-    /// animation of it moving to another tab
-    bubble: Option<RectF>,
-    bubble_from: Option<(RectF, Instant)>,
-    active_id: Option<TabId>,
     /// Set while laying out a frame if anything is still moving
     busy: bool,
     /// Where the layout put each live tab (index, left, width), before any
@@ -194,7 +210,6 @@ impl TabAnimator {
                 // Forget anything in flight
                 self.now = None;
                 self.ghosts.clear();
-                self.bubble_from = None;
                 self.width = None;
                 for tab in self.tabs.values_mut() {
                     tab.appear = None;
@@ -272,7 +287,7 @@ impl TabAnimator {
                 Some(tab) => {
                     tab.entry = (*entry).clone();
                     if enabled {
-                        tab.active.set(is_active, now, duration);
+                        tab.active.set(is_active, now, duration / SWITCH_DIVISOR);
                         // Hover fades take half as long: they follow the
                         // mouse, and mustn't lag behind it
                         tab.hover.set(is_hovered, now, duration / 2);
@@ -298,15 +313,6 @@ impl TabAnimator {
             }
         }
         self.initialized = true;
-
-        if active != self.active_id {
-            self.active_id = active;
-            // The active tab's shape slides over from where it was
-            self.bubble_from = match (enabled, self.bubble) {
-                (true, Some(rect)) => Some((rect, now)),
-                _ => None,
-            };
-        }
     }
 
     /// Ease the width shared by fixed width tabs towards `target`
@@ -350,7 +356,8 @@ impl TabAnimator {
         let Some(tab) = self.tabs.get_mut(&id) else {
             return TabLook::STILL;
         };
-        let mut busy = tab.active.busy(now, duration) || tab.hover.busy(now, duration / 2);
+        let switch = duration / SWITCH_DIVISOR;
+        let mut busy = tab.active.busy(now, switch) || tab.hover.busy(now, duration / 2);
         let (scale, opacity) = match tab.appear {
             Some(start) => {
                 let t = progress(start, now, duration);
@@ -368,7 +375,15 @@ impl TabAnimator {
         TabLook {
             scale,
             opacity,
-            active: tab.active.value(now, duration),
+            active: tab.active.value(now, switch),
+            connected: {
+                let part = if tab.active.to > tab.active.from {
+                    CONNECT_PART
+                } else {
+                    DISCONNECT_PART
+                };
+                tab.active.value_by(now, switch, part)
+            },
             hover: tab.hover.value(now, duration / 2),
         }
     }
@@ -383,6 +398,7 @@ impl TabAnimator {
             // Fade out quickly, before the title gets squashed
             opacity: (1. - 2. * t).max(0.),
             active: 0.,
+            connected: 0.,
             hover: 0.,
         }
     }
@@ -480,33 +496,6 @@ impl TabAnimator {
             tab.shown = Some((left, width));
         }
     }
-
-    /// Where to draw the active tab's shape, given the outline of the
-    /// active tab: on the way over from the previous active tab, while
-    /// the active tab changes
-    pub fn bubble(&mut self, target: Option<RectF>) -> Option<RectF> {
-        let now = self.now();
-        let rect = match (target, self.bubble_from) {
-            (Some(target), Some((from, start))) => {
-                let t = progress(start, now, self.duration);
-                if t >= 1. {
-                    self.bubble_from = None;
-                    Some(target)
-                } else {
-                    self.busy = true;
-                    Some(lerp_rect(from, target, ease_out(t)))
-                }
-            }
-            (target, _) => target,
-        };
-        self.bubble = rect;
-        rect
-    }
-
-    /// Whether the active tab's shape is on its way between tabs
-    pub fn bubble_moving(&self) -> bool {
-        self.bubble_from.is_some()
-    }
 }
 
 /// Put the `ghosts` of closed tabs among the `live` tabs, in the places
@@ -577,7 +566,7 @@ mod test {
         level.set(1., start, duration);
         assert_eq!(level.value(start, duration), 0.);
         let mid = level.value(start + duration / 2, duration);
-        assert!(mid > 0.5 && mid < 1., "{mid}");
+        assert!(mid > 0.5 && mid < 1., "{}", mid);
         assert_eq!(level.value(start + duration, duration), 1.);
         assert!(!level.busy(start + duration, duration));
 
