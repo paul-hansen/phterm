@@ -969,13 +969,44 @@ impl WindowOps for Window {
 
         Ok(Some(Parameters {
             title_bar: TitleBar {
-                padding_left: ULength::new(0),
+                padding_left: ULength::new(self.title_buttons_room().unwrap_or(0)),
                 padding_right: ULength::new(0),
                 height: None,
                 font_and_size: None,
             },
             border_dimensions,
         }))
+    }
+}
+
+impl Window {
+    /// How much room, in pixels from the left of the window, the close,
+    /// minimize and zoom buttons take up when they're shown over the
+    /// window's content: up to the right edge of the zoom button, plus as
+    /// much again as there is between the window's edge and the close
+    /// button, so that whatever comes next is spaced from the buttons as
+    /// they are from the edge. Their size and place depend on the version
+    /// of macOS, so they're measured rather than assumed.
+    fn title_buttons_room(&self) -> Option<usize> {
+        unsafe {
+            let edge = |button: appkit::NSWindowButton| -> Option<NSRect> {
+                let button = NSWindow::standardWindowButton_(self.ns_window, button);
+                if button.is_null() || from_yes_no(msg_send![button, isHidden]) {
+                    return None;
+                }
+                let bounds: NSRect = msg_send![button, bounds];
+                // In the window's coordinates
+                let rect: NSRect = msg_send![button, convertRect: bounds toView: nil];
+                Some(rect)
+            };
+            let close = edge(appkit::NSWindowButton::NSWindowCloseButton)?;
+            let zoom = edge(appkit::NSWindowButton::NSWindowZoomButton)?;
+            let scale: CGFloat = msg_send![self.ns_window, backingScaleFactor];
+            let scale = if scale > 0. { scale } else { 1. };
+            let right = zoom.origin.x + zoom.size.width;
+            let room = right + close.origin.x.max(0.);
+            (room > 0.).then(|| (room * scale).ceil() as usize)
+        }
     }
 }
 

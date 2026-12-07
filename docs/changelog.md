@@ -259,6 +259,9 @@ As features stabilize some brief notes about them will accumulate here.
   open with `EGL CreateWindowSurface: BAD_ALLOC`.
 * When a window fails to open, the tabs that were to go in it are moved
   into another window, rather than being closed.
+* macOS: with `window_decorations = "INTEGRATED_BUTTONS|RESIZE"`, the tabs
+  could overlap the close, minimize and zoom buttons. The room left for the
+  buttons is now measured from the buttons themselves rather than guessed.
 * Wayland: windows with `RESIZE` but not `TITLE` in `window_decorations`,
   such as `"INTEGRATED_BUTTONS|RESIZE"`, couldn't be resized, as they had
   neither a server side decoration nor WezTerm's own window frame. They now

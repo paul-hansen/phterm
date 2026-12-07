@@ -658,11 +658,20 @@ impl crate::TermWindow {
             }
         };
 
+        // The room the native titlebar buttons take up, as measured by the
+        // window, when it can tell
+        let native_buttons_room = self
+            .os_parameters
+            .as_ref()
+            .map(|params| params.title_bar.padding_left.get() as f32)
+            .filter(|room| *room > 0.);
+
         // Reserve space for the native titlebar buttons
-        if self
-            .config
-            .window_decorations
-            .contains(::window::WindowDecorations::INTEGRATED_BUTTONS)
+        if native_buttons_room.is_none()
+            && self
+                .config
+                .window_decorations
+                .contains(::window::WindowDecorations::INTEGRATED_BUTTONS)
             && self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
             && !self.window_state.contains(window::WindowState::FULL_SCREEN)
         {
@@ -711,7 +720,15 @@ impl crate::TermWindow {
             if self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
             {
                 if !self.window_state.contains(window::WindowState::FULL_SCREEN) {
-                    Dimension::Pixels(70.0)
+                    match native_buttons_room {
+                        // Keep the curve at the base of the first tab, when
+                        // it's the active one, clear of the buttons too
+                        Some(room) if connected => {
+                            Dimension::Pixels(room + (flare_radius - gap_left).max(0.))
+                        }
+                        Some(room) => Dimension::Pixels(room),
+                        None => Dimension::Pixels(70.0),
+                    }
                 } else {
                     Dimension::Cells(0.5)
                 }
