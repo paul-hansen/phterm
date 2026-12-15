@@ -25,7 +25,9 @@ impl VecStorage {
         if !clear_image_placement {
             if let Some(images) = self.cells[idx].attrs().images() {
                 for image in images {
-                    if image.has_placement_id() {
+                    // A Unicode placeholder's slice belongs to the
+                    // placeholder text, which is being replaced
+                    if image.has_placement_id() && !image.is_unicode_placeholder() {
                         cell.attrs_mut().attach_image(Box::new(image));
                     }
                 }

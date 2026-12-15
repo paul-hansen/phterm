@@ -1346,3 +1346,50 @@ fn virtual_placement_via_image_number() {
         ],
     );
 }
+
+/// Draws the first row of a 4x2 virtual placement of image 42, with the
+/// given placement id (0 for none), resets the pen and moves the cursor
+/// back to the start of the row
+fn draw_placement_row(term: &mut TestTerm, placement_id: u32) {
+    let keys = if placement_id == 0 {
+        "a=T,U=1,i=42,c=4,r=2".to_string()
+    } else {
+        format!("a=T,U=1,i=42,p={placement_id},c=4,r=2")
+    };
+    transmit(term, &keys, 20, 20);
+    term.print("\x1b[38;5;42m");
+    if placement_id != 0 {
+        term.print(format!("\x1b[58;5;{placement_id}m"));
+    }
+    term.print(format!("{}{}{}{}", p(&[0, 0]), p(&[]), p(&[]), p(&[])));
+    term.print("\x1b[m");
+    assert_eq!(line_slices(&term.screen().visible_lines()[0]).len(), 4);
+    term.cup(0, 0);
+}
+
+#[test]
+fn text_over_placeholders_removes_their_images() {
+    // Printed text replaces placeholder cells, and with them their image
+    // slices, whether or not the virtual placement has an id. (Images of
+    // regular placements with an id stay under text, but a placeholder's
+    // slice belongs to the placeholder.) ASCII takes the bulk path, the
+    // other text the general one.
+    for placement_id in [0, 7] {
+        for text in ["abcd", "éééé"] {
+            let mut term = new_term(5, 10, 10, 20, 0);
+            draw_placement_row(&mut term, placement_id);
+            term.print(text);
+            assert_no_placeholder_images(&term);
+        }
+    }
+}
+
+#[test]
+fn erasing_placeholders_removes_their_images() {
+    for placement_id in [0, 7] {
+        let mut term = new_term(5, 10, 10, 20, 0);
+        draw_placement_row(&mut term, placement_id);
+        term.print("\x1b[2K");
+        assert_no_placeholder_images(&term);
+    }
+}
